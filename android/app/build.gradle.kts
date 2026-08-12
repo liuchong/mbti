@@ -51,6 +51,7 @@ val buildRust by tasks.registering(Exec::class) {
         "build", "--release"
     )
     inputs.files(fileTree(rootProject.projectDir.parentFile.resolve("src")))
+    inputs.files(fileTree(rootProject.projectDir.parentFile.resolve("assets")))
     inputs.file(rootProject.projectDir.parentFile.resolve("Cargo.toml"))
     outputs.dir(rustOutput)
 }
