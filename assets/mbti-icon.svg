@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" role="img" aria-labelledby="title desc">
+  <title id="title">MBTI 人格罗盘图标</title>
+  <desc id="desc">紫色圆形罗盘与紫绿双色指针组成的原创应用图标</desc>
+  <rect width="108" height="108" fill="#F7F6F2"/>
+  <circle cx="54" cy="54" r="42" fill="#7C5CA8"/>
+  <circle cx="54" cy="54" r="34" fill="#F7F6F2"/>
+  <path d="M57 31l13 39-19-13z" fill="#3D8B82"/>
+  <path d="M51 57L38 38l19-7z" fill="#5B3E85"/>
+  <circle cx="54" cy="54" r="5" fill="#34323B"/>
+</svg>
