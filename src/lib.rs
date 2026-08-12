@@ -2552,77 +2552,12 @@ fn load_report_answers(report_id: &str) -> Option<HashMap<String, i32>> {
     }
 }
 
-#[derive(Clone)]
-struct ReportRecord {
-    report_id: String,
-    kind: String,
-    name: &'static str,
-    answer_count: usize,
-    confidence: u8,
-    saved_at: u64,
-}
-
-fn recent_report_records(limit: usize) -> Vec<ReportRecord> {
-    let Ok(entries) = fs::read_dir(report_storage_dir()) else {
-        return Vec::new();
-    };
-    let mut records = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("answers") {
-                return None;
-            }
-            let report_id = path.file_stem()?.to_str()?.to_string();
-            let answers = load_report_answers(&report_id)?;
-            let result = score(&answers);
-            let saved_at = entry
-                .metadata()
-                .ok()?
-                .modified()
-                .ok()?
-                .duration_since(UNIX_EPOCH)
-                .ok()?
-                .as_secs();
-            Some(ReportRecord {
-                report_id,
-                kind: result.kind,
-                name: result.profile.name,
-                answer_count: answers.len(),
-                confidence: result.confidence,
-                saved_at,
-            })
-        })
-        .collect::<Vec<_>>();
-    records.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
-    records.truncate(limit);
-    records
-}
-
 fn render_history_page() -> String {
     let mut html = shell_start("MBTI | 测评记录");
     html.push_str(
-        r#"<main><section class="content-intro"><p class="eyebrow">LOCAL REPORT HISTORY</p><h1>测评记录</h1><p>完成的报告保存在当前设备，可以随时重新打开、继续阅读或导出。</p></section><section class="type-catalog">"#,
+        r#"<main><section class="content-intro"><p class="eyebrow">LOCAL REPORT HISTORY</p><h1>测评记录</h1><p>这里只显示当前浏览器记录的匿名报告，可以随时重新打开、继续阅读或导出。</p></section><section id="user-history-list" class="type-catalog"><article id="user-history-empty" class="card"><h2>还没有测评记录</h2><p>完成一次测评后，报告会自动出现在这里。</p><a class="primary" href="/#length">开始测评</a></article></section></main>
+<script>(()=>{let profile={};try{profile=JSON.parse(localStorage.getItem('mbti-user-memory-v1')||'{}')}catch(_){}const history=Array.isArray(profile.history)?profile.history:[];if(!history.length)return;const safe=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));document.getElementById('user-history-empty').hidden=true;const list=document.getElementById('user-history-list');history.forEach(item=>{if(!item||!item.reportPath||!/^\/report\/[a-zA-Z0-9-]+$/.test(item.reportPath)||!/^(INTJ|INTP|ENTJ|ENTP|INFJ|INFP|ENFJ|ENFP|ISTJ|ISFJ|ESTJ|ESFJ|ISTP|ISFP|ESTP|ESFP)$/.test(item.kind||''))return;const link=document.createElement('a');link.className='type-tile';link.href=item.reportPath;const kind=item.kind;const date=item.completedAt?new Date(item.completedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'本机保存';link.innerHTML=`<div><strong>${safe(kind)}</strong><span>${safe(item.name||'人格报告')}</span></div><div><h3>${safe(kind)}</h3><p>${safe(item.completedCount||'--')} 题 · 置信度 ${safe(item.confidence||'--')}% · ${safe(date)}</p></div>`;list.appendChild(link);});})()</script>"#,
     );
-    let records = recent_report_records(50);
-    if records.is_empty() {
-        html.push_str(
-            r#"<article class="card"><h2>还没有测评记录</h2><p>完成一次测评后，报告会自动出现在这里。</p><a class="primary" href="/#length">开始测评</a></article>"#,
-        );
-    } else {
-        for record in records {
-            html.push_str(&format!(
-                r#"<a class="type-tile" href="/report/{}"><div><strong>{}</strong><span>{}</span></div><div><h3>{}</h3><p>{} 题 · 置信度 {}% · 已保存在本机</p></div></a>"#,
-                record.report_id,
-                record.kind,
-                escape_html(record.name),
-                record.kind,
-                record.answer_count,
-                record.confidence,
-            ));
-        }
-    }
-    html.push_str("</section></main>");
     html.push_str(&shell_end());
     html
 }
@@ -2717,7 +2652,7 @@ fn render_home_page() -> String {
     let mut html = shell_start("MBTI | 免费完整16型人格测验");
     html.push_str(r#"<script>document.documentElement.classList.add('home-mode')</script>"#);
     html.push_str(&format!(
-        r##"<main class="home-main">
+        r##"<main id="guest-home" class="home-main">
 <section class="app-home-intro app-only">
   <p>今日探索</p>
   <h1>更了解自己，<br>也更从容地理解他人。</h1>
@@ -2751,7 +2686,45 @@ fn render_home_page() -> String {
   <article><span>03</span><div><b>相近倾向辨析</b><p>加入更难二选一的对照，识别弱偏好和边界。</p></div></article>
   <article><span>04</span><div><b>压力与反向校准</b><p>用压力状态和反向表述降低迎合式作答影响。</p></div></article>
 </section>
-</main>"##,
+</main>
+<main id="member-home" class="member-home" hidden>
+  <section class="member-identity">
+    <img id="member-avatar" src="" alt="">
+    <div><p class="eyebrow">WELCOME BACK</p><h1><span id="member-kind"></span> · <span id="member-name"></span></h1><p>你的人格画像和作答进度已保存在这台设备。</p><div class="member-actions"><a id="member-report" class="primary" href="/history">继续查看完整报告</a><a href="/history">测评记录</a></div></div>
+    <aside><b id="member-confidence"></b><span>倾向清晰度</span><strong id="member-completed"></strong><small>已完成题量</small></aside>
+  </section>
+  <section class="member-upgrade">
+    <div class="section-head compact-head"><p class="eyebrow">YOUR ASSESSMENT PATH</p><h2>逐级补充，不必重新作答</h2><p id="member-upgrade-copy"></p></div>
+    <div class="member-depths">
+      <a data-member-depth="40"><b>40</b><span>核心探索<small></small></span><i></i></a>
+      <a data-member-depth="80"><b>80</b><span>稳定复核<small></small></span><i></i></a>
+      <a data-member-depth="120"><b>120</b><span>深度辨析<small></small></span><i></i></a>
+      <a data-member-depth="200"><b>200</b><span>完整校准<small></small></span><i></i></a>
+    </div>
+  </section>
+</main>
+<script>(()=>{{
+let profile={{}};try{{profile=JSON.parse(localStorage.getItem('mbti-user-memory-v1')||'{{}}')}}catch(_){{}}
+const valid=/^(INTJ|INTP|ENTJ|ENTP|INFJ|INFP|ENFJ|ENFP|ISTJ|ISFJ|ESTJ|ESFJ|ISTP|ISFP|ESTP|ESFP)$/.test(profile.kind||'');
+if(!valid||!Number(profile.completedCount))return;
+const completed=Number(profile.completedCount);
+document.getElementById('guest-home').hidden=true;
+const member=document.getElementById('member-home');member.hidden=false;
+document.getElementById('member-avatar').src=`/assets/personality-avatars/${{profile.kind.toLowerCase()}}.webp`;
+document.getElementById('member-avatar').alt=`${{profile.kind}} 人格化身`;
+document.getElementById('member-kind').textContent=profile.kind;
+document.getElementById('member-name').textContent=profile.name||'人格画像';
+document.getElementById('member-confidence').textContent=`${{profile.confidence||'--'}}%`;
+document.getElementById('member-completed').textContent=completed;
+const report=document.getElementById('member-report');report.href=profile.reportPath||'/history';
+const next=[40,80,120,200].find(count=>count>completed);
+document.getElementById('member-upgrade-copy').textContent=next?`下一层是 ${{next}} 题版本，只需补充 ${{next-completed}} 道新题，原有答案会自动复用。`:'你已完成最高深度；以后仍可查看报告或重新测评。';
+document.querySelectorAll('[data-member-depth]').forEach(link=>{{
+  const count=Number(link.dataset.memberDepth);const detail=link.querySelector('small');const action=link.querySelector('i');
+  if(count<=completed){{link.href=profile.reportPath||'/history';link.classList.add('done');detail.textContent=count===completed?'当前人格基线':'已被更深测评覆盖';action.textContent='✓ 已完成';}}
+  else{{link.href=`/test?questions=${{count}}&upgrade=1`;detail.textContent=`复用 ${{completed}} 题，只补 ${{count-completed}} 题`;action.textContent=count===next?'继续升级 →':'直接升级 →';if(count===next)link.classList.add('next');}}
+}});
+}})()</script>"##,
         render_question_count_options(DEFAULT_QUESTION_COUNT),
     ));
     html.push_str(&shell_end());
@@ -2777,6 +2750,7 @@ fn render_test_page(question_count: usize) -> String {
   <div class="assessment-progress" aria-label="答题进度"><span id="progress-bar"></span></div>
   <div class="stage-rail">{}</div>
   <div class="stage-context" id="stage-context">{}</div>
+  <div class="assessment-memory-note" id="assessment-memory-note" hidden></div>
 "#,
         question_count,
         questions.len(),
@@ -2846,17 +2820,38 @@ fn render_test_page(question_count: usize) -> String {
   const stageName = document.getElementById('stage-name');
   const stageKicker = document.getElementById('stage-kicker');
   const stageContext = document.getElementById('stage-context');
+  const memoryNote = document.getElementById('assessment-memory-note');
   const storageKey = `mbti-assessment-v3-${shell.dataset.questionCount}`;
+  const requestUrl = new URL(location.href);
+  const freshStart = requestUrl.searchParams.get('restart') === '1';
+  if (freshStart) {
+    localStorage.removeItem(storageKey);
+    requestUrl.searchParams.delete('restart');
+    history.replaceState(null, '', requestUrl.pathname + requestUrl.search + requestUrl.hash);
+  }
+  let profile = {};
+  try { profile = JSON.parse(localStorage.getItem('mbti-user-memory-v1') || '{}'); } catch (_) {}
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch (_) {}
-
-  Object.entries(saved.answers || {}).forEach(([name, value]) => {
+  const inheritedAnswers = freshStart ? {} : (profile.answers || {});
+  const restoredAnswers = {...inheritedAnswers, ...(saved.answers || {})};
+  Object.entries(restoredAnswers).forEach(([name, value]) => {
     const input = form.querySelector(`input[name="${name}"][value="${value}"]`);
     if (input) input.checked = true;
   });
 
+  const reusedCount = questions.filter(question => question.querySelector('input[type="radio"]:checked')).length;
+  const upgradeMode = requestUrl.searchParams.get('upgrade') === '1' && reusedCount > 0;
+  if (upgradeMode && reusedCount < questions.length) {
+    memoryNote.hidden = false;
+    memoryNote.textContent = `已复用 ${reusedCount} 道历史答案，本次只需补充 ${questions.length - reusedCount} 道新题。`;
+  }
+
   const hashStep = Number((location.hash.match(/q=(\d+)/) || [])[1]);
-  let current = Number.isFinite(hashStep) && hashStep > 0
+  const firstMissing = questions.findIndex(question => !question.querySelector('input[type="radio"]:checked'));
+  let current = upgradeMode && firstMissing >= 0
+    ? firstMissing
+    : Number.isFinite(hashStep) && hashStep > 0
     ? hashStep - 1
     : Math.max(0, Math.min(Number(saved.step) || 0, questions.length - 1));
 
@@ -2931,7 +2926,11 @@ fn render_test_page(question_count: usize) -> String {
       status.textContent = '这道题还没有回答';
       return;
     }
-    try { localStorage.removeItem(storageKey); } catch (_) {}
+    persist();
+    sessionStorage.setItem('mbti-pending-assessment', storageKey);
+    submit.disabled = true;
+    submit.textContent = '正在生成报告…';
+    status.textContent = '答案已保存，正在生成报告';
   });
   show(current);
 })();
@@ -3146,6 +3145,9 @@ fn render_report_page(
         ));
     }
     html.push_str("</div></article></section></div></section></main>");
+    if let Some(report_id) = report_id {
+        html.push_str(&user_memory_script(answers, result, report_id));
+    }
     html.push_str(&shell_end());
     html
 }
@@ -5947,6 +5949,67 @@ fn escape_html(input: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn escape_javascript_string(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len() + 2);
+    escaped.push('"');
+    for character in input.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            '<' => escaped.push_str("\\u003c"),
+            '>' => escaped.push_str("\\u003e"),
+            '&' => escaped.push_str("\\u0026"),
+            character if character.is_control() => {
+                escaped.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => escaped.push(character),
+        }
+    }
+    escaped.push('"');
+    escaped
+}
+
+fn user_memory_script(
+    answers: &HashMap<String, i32>,
+    result: &ResultModel,
+    report_id: &str,
+) -> String {
+    let mut answer_pairs = answers.iter().collect::<Vec<_>>();
+    answer_pairs.sort_by(|left, right| left.0.cmp(right.0));
+    let answers_json = answer_pairs
+        .into_iter()
+        .map(|(key, value)| format!("{}:{}", escape_javascript_string(key), value))
+        .collect::<Vec<_>>()
+        .join(",");
+    let report_path = format!("/report/{report_id}");
+    format!(
+        r#"<script>(()=>{{
+const key='mbti-user-memory-v1';
+let previous={{}};
+try{{previous=JSON.parse(localStorage.getItem(key)||'{{}}')}}catch(_){{}}
+const completedAt=new Date().toISOString();
+const current={{version:1,kind:{},name:{},confidence:{},completedCount:{},answers:{{{}}},reportPath:{},completedAt}};
+if(!previous.completedCount||current.completedCount>=Number(previous.completedCount)){{
+  const history=[{{reportPath:current.reportPath,kind:current.kind,name:current.name,confidence:current.confidence,completedCount:current.completedCount,completedAt}},...(Array.isArray(previous.history)?previous.history:[])].filter((item,index,list)=>item&&item.reportPath&&list.findIndex(other=>other.reportPath===item.reportPath)===index).slice(0,20);
+  current.history=history;
+  try{{localStorage.setItem(key,JSON.stringify(current))}}catch(_){{}}
+}}
+const pending=sessionStorage.getItem('mbti-pending-assessment');
+if(pending){{localStorage.removeItem(pending);sessionStorage.removeItem('mbti-pending-assessment')}}
+localStorage.setItem('mbti-last-report',location.pathname);
+}})()</script>"#,
+        escape_javascript_string(&result.kind),
+        escape_javascript_string(result.profile.name),
+        result.confidence,
+        answers.len(),
+        answers_json,
+        escape_javascript_string(&report_path),
+    )
+}
+
 fn escape_xml(input: &str) -> String {
     escape_html(input).replace('\'', "&apos;")
 }
@@ -6349,7 +6412,11 @@ mod tests {
         assert_eq!(assessment.matches("class=\"native-question").count(), 40);
         assert!(assessment.contains("const answeredQuestions = new Set"));
         assert!(assessment.contains("if (!wasAnswered && selectedIndex < questions.length - 1)"));
-        assert!(app_ui::render_home_page().contains("questions=200&restart=1"));
+        let home = app_ui::render_home_page();
+        assert!(home.contains("questions=200"));
+        assert!(!home.contains("questions=200&restart=1"));
+        assert!(home.contains("mbti-user-memory-v1"));
+        assert!(home.contains("只补 ${count-completed} 道新题"));
 
         let result = score(&HashMap::new());
         let report = app_ui::render_report_page(&HashMap::new(), &result, Some("intp-test0001"));
@@ -6358,8 +6425,46 @@ mod tests {
         assert!(report.contains("查看测评记录"));
         assert!(report.contains("data-native-focus=\"dimension-ei\""));
         assert!(assessment.contains("sessionStorage.setItem('mbti-pending-assessment', key)"));
+        assert!(assessment.contains("const inheritedAnswers"));
+        assert!(assessment.contains("upgradeMode && firstMissing"));
         assert!(!assessment
             .contains("form.addEventListener('submit', () => localStorage.removeItem(key))"));
+    }
+
+    #[test]
+    fn questionnaire_depths_are_strictly_reusable_upgrades() {
+        for (smaller, larger) in [(40, 80), (80, 120), (120, 200)] {
+            let smaller_questions = staged_questions_for_count(smaller);
+            let larger_questions = staged_questions_for_count(larger);
+            assert_eq!(smaller_questions.len(), smaller);
+            assert_eq!(larger_questions.len(), larger);
+            for (before, after) in smaller_questions.iter().zip(larger_questions.iter()) {
+                assert_eq!(before.question.id, after.question.id);
+                assert_eq!(before.question.left_label, after.question.left_label);
+                assert_eq!(before.question.right_label, after.question.right_label);
+                assert_eq!(before.stage.slug(), after.stage.slug());
+            }
+        }
+    }
+
+    #[test]
+    fn completed_report_writes_anonymous_device_memory() {
+        let answers = staged_questions_for_count(40)
+            .into_iter()
+            .map(|item| (item.question.id, 0))
+            .collect::<HashMap<_, _>>();
+        let result = score(&answers);
+        let report = render_report_page(&answers, &result, Some("memory-test0001"));
+        assert!(report.contains("mbti-user-memory-v1"));
+        assert!(report.contains("completedCount:40"));
+        assert!(report.contains("reportPath:\"/report/memory-test0001\""));
+        assert!(report.contains("current.history=history"));
+
+        let home = render_home_page();
+        assert!(home.contains("id=\"guest-home\""));
+        assert!(home.contains("id=\"member-home\""));
+        assert!(home.contains("逐级补充，不必重新作答"));
+        assert!(render_history_page().contains("profile.history"));
     }
 
     #[test]
@@ -7766,6 +7871,7 @@ body { min-width: 320px; overflow-x: hidden; }
 .stage-step.active { border-color: var(--teal); color: var(--teal-dark); background: linear-gradient(180deg, transparent, rgba(47,143,131,.06)); }
 .stage-step.done { border-color: rgba(47,143,131,.4); color: #67928b; }
 .stage-context { padding: 5px 22px 8px; color: var(--muted); font-size: 12px; text-align: center; }
+.assessment-memory-note { margin:0 22px 8px; padding:7px 10px; color:#29675e; background:#e8f4f1; font-size:11px; font-weight:800; text-align:center; }
 .assessment-form { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .assessment-question.question {
   flex: 1;
@@ -8337,5 +8443,25 @@ html.native-app.app-navigating main {
   .assessment-question .scale label.dot-option small { display: none; }
   .assessment-question .scale label.dot-option { min-height: 37px; grid-template-rows: 1fr; }
   .assessment-question .scale-caption { margin-top: 6px; }
+}
+
+.member-home { width:min(1180px,calc(100% - 40px)); margin:0 auto; padding:30px 0 56px; }
+.member-identity { display:grid; grid-template-columns:210px minmax(0,1fr) 150px; gap:34px; align-items:center; min-height:300px; padding:28px 34px; background:#e8f4f1; border:1px solid #c9dfda; }
+.member-identity > img { width:210px; aspect-ratio:1; object-fit:cover; background:#f7f2e8; }
+.member-identity h1 { margin:8px 0 12px; font-size:clamp(2rem,4vw,4.3rem); letter-spacing:-.055em; }
+.member-identity > div > p:not(.eyebrow) { max-width:620px; color:var(--muted); }
+.member-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:24px; }
+.member-actions a { display:inline-flex; align-items:center; min-height:44px; padding:0 18px; border:1px solid var(--line); font-weight:800; }
+.member-identity > aside { display:grid; gap:2px; padding-left:24px; border-left:1px solid #b8d4cd; }
+.member-identity > aside b { color:var(--teal-dark); font-size:2.2rem; }.member-identity > aside strong { margin-top:20px; font-size:2rem; }.member-identity > aside span,.member-identity > aside small { color:var(--muted); font-size:.72rem; }
+.member-upgrade { display:grid; grid-template-columns:320px minmax(0,1fr); gap:34px; margin-top:28px; }
+.member-upgrade .section-head { margin:0; align-self:center; }.member-upgrade .section-head h2 { margin:8px 0 10px; }
+.member-depths { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border-top:1px solid var(--line); }
+.member-depths a { display:grid; grid-template-columns:58px minmax(0,1fr) auto; gap:12px; align-items:center; min-height:104px; padding:16px; border-right:1px solid var(--line); border-bottom:1px solid var(--line); background:var(--surface); }
+.member-depths a:nth-child(2n) { border-right:0; }.member-depths a > b { color:var(--teal-dark); font-size:1.7rem; }.member-depths a > span { display:grid; gap:5px; font-weight:850; }.member-depths small { color:var(--muted); font-size:.68rem; font-weight:600; }.member-depths i { color:var(--teal-dark); font-size:.7rem; font-style:normal; font-weight:900; }.member-depths a.done { background:#f2f1ed; }.member-depths a.next { background:#f1eefa; box-shadow:inset 4px 0 #7656a6; }
+@media (max-width:800px) {
+  .member-home { width:calc(100% - 24px); padding:14px 0 32px; }
+  .member-identity { grid-template-columns:104px minmax(0,1fr); gap:16px; min-height:0; padding:16px; }
+  .member-identity > img { width:104px; }.member-identity h1 { font-size:1.65rem; }.member-identity > aside { grid-column:1 / 3; grid-template-columns:auto 1fr auto 1fr; align-items:end; padding:12px 0 0; border-left:0; border-top:1px solid #b8d4cd; }.member-identity > aside strong { margin:0; }.member-actions { margin-top:14px; }.member-upgrade { grid-template-columns:1fr; gap:14px; }.member-depths { grid-template-columns:1fr; }.member-depths a,.member-depths a:nth-child(2n) { min-height:78px; border-right:0; }
 }
 "#;

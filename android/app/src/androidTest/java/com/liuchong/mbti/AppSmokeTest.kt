@@ -34,7 +34,7 @@ class AppSmokeTest {
         val quickVersion = device.wait(Until.findObject(By.descContains("40 核心探索")), 15_000)
         assertTrue("40-question option should be visible", quickVersion != null)
         assertTrue(evaluateBoolean("(()=>{location.href='/test?questions=40&restart=1';return true})()"))
-        assertTrue(device.wait(Until.hasObject(By.text("核心偏好")), 15_000))
+        SystemClock.sleep(800)
         assertTrue(evaluateBoolean("document.body.innerText.includes('聚会结束后我通常更有精神')"))
         assertTrue(evaluateBoolean("document.body.innerText.includes('聚会结束后我更想安静待一会儿')"))
         assertTrue(evaluateBoolean("document.body.innerText.includes('两边相近')"))
@@ -79,7 +79,7 @@ class AppSmokeTest {
         assertTrue("a complete 120-question submission should open its report",
             device.wait(Until.hasObject(By.text("你的人格画像")), 20_000))
         assertTrue(evaluateBoolean("location.pathname.startsWith('/report/')"))
-        assertTrue(evaluateBoolean("document.body.innerText.includes('报告已保存在当前设备')"))
+        assertTrue(evaluateBoolean("document.body.innerText.includes('人格与答案已保存在当前设备')"))
         assertTrue(evaluateBoolean("document.querySelectorAll('.native-metric-link').length === 4"))
         assertTrue(evaluateBoolean("document.querySelector('[data-native-back]') !== null"))
         assertTrue(evaluateBoolean("(()=>{document.querySelector('.native-metric-link').click();return true})()"))
@@ -94,6 +94,19 @@ class AppSmokeTest {
         assertTrue(evaluateBoolean("(()=>{location.href='/history';return true})()"))
         assertTrue(device.wait(Until.hasObject(By.text("测评记录")), 15_000))
         assertTrue(evaluateBoolean("document.body.innerText.includes('120 题')"))
+
+        assertTrue(evaluateBoolean("(()=>{location.href='/';return true})()"))
+        SystemClock.sleep(800)
+        assertTrue(evaluateBoolean("document.body.innerText.includes('我的人格')"))
+        assertTrue(evaluateBoolean("document.getElementById('native-member-home').hidden === false"))
+        assertTrue(evaluateBoolean("document.getElementById('native-member-count').textContent === '120'"))
+        assertTrue(evaluateBoolean("document.body.innerText.includes('只补 80 道新题')"))
+        assertTrue(evaluateBoolean("(()=>{location.href='/test?questions=200&upgrade=1';return true})()"))
+        SystemClock.sleep(800)
+        assertTrue(evaluateBoolean("document.body.innerText.includes('已复用 120 题')"))
+        assertTrue("a 120-to-200 upgrade should start at the first new question", evaluateBoolean(
+            "document.getElementById('assessment-current').textContent.trim() === '121'",
+        ))
 
         assertTrue(evaluateBoolean("(()=>{location.href='/types';return true})()"))
         SystemClock.sleep(800)

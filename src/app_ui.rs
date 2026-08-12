@@ -277,48 +277,49 @@ pub(super) fn render_home_page() -> String {
         (120, "深度辨析", "约 18 分钟", "增加边界辨析"),
         (200, "完整校准", "约 30 分钟", "压力与反向校验"),
     ];
-    let mut body = r#"<div class="native-home-hero"><small>今日探索</small><h1>更了解自己，<br>也更从容地理解他人。</h1><p>四层递进测评 · 7 点量表 · 完整报告</p></div><div class="native-home-title"><b>选择测评深度</b><a href="/history">测评记录 →</a></div><div class="native-depth-list">"#.to_string();
+    let mut body = r#"<div id="native-guest-home" class="native-home-state"><div class="native-home-hero"><small>今日探索</small><h1>更了解自己，<br>也更从容地理解他人。</h1><p>四层递进测评 · 7 点量表 · 完整报告</p></div><div class="native-home-title"><b>选择测评深度</b><a href="/history">测评记录 →</a></div><div class="native-depth-list">"#.to_string();
     for (count, name, duration, summary) in options {
         body.push_str(&format!(
-            r#"<a href="/test?questions={}&restart=1" aria-label="{} {}"><strong>{}</strong><span><b>{}</b><small>{} · {}</small></span><i>→</i></a>"#,
+            r#"<a href="/test?questions={}" aria-label="{} {}"><strong>{}</strong><span><b>{}</b><small>{} · {}</small></span><i>→</i></a>"#,
             count, count, name, count, name, duration, summary
         ));
     }
-    body.push_str("</div>");
+    body.push_str(
+        r#"</div></div>
+<div id="native-member-home" class="native-member-home" hidden>
+  <div class="native-member-card"><img id="native-member-avatar" src="" alt=""><div><small>我的人格</small><strong id="native-member-kind"></strong><b id="native-member-name"></b><span><i id="native-member-confidence"></i> 倾向清晰度 · <i id="native-member-count"></i> 题</span></div><a id="native-member-report" href="/history">查看报告 →</a></div>
+  <div class="native-home-title"><b>继续提高测评深度</b><a href="/history">测评记录 →</a></div>
+  <div class="native-depth-list native-member-depths">
+    <a data-member-depth="40"><strong>40</strong><span><b>核心探索</b><small></small></span><i></i></a>
+    <a data-member-depth="80"><strong>80</strong><span><b>稳定复核</b><small></small></span><i></i></a>
+    <a data-member-depth="120"><strong>120</strong><span><b>深度辨析</b><small></small></span><i></i></a>
+    <a data-member-depth="200"><strong>200</strong><span><b>完整校准</b><small></small></span><i></i></a>
+  </div>
+</div>
+<script>(()=>{
+let profile={};try{profile=JSON.parse(localStorage.getItem('mbti-user-memory-v1')||'{}')}catch(_){}
+const valid=/^(INTJ|INTP|ENTJ|ENTP|INFJ|INFP|ENFJ|ENFP|ISTJ|ISFJ|ESTJ|ESFJ|ISTP|ISFP|ESTP|ESFP)$/.test(profile.kind||'');
+if(!valid||!Number(profile.completedCount))return;
+const completed=Number(profile.completedCount);document.getElementById('native-guest-home').hidden=true;
+const member=document.getElementById('native-member-home');member.hidden=false;
+const avatar=document.getElementById('native-member-avatar');avatar.src=`/assets/personality-avatars/${profile.kind.toLowerCase()}.webp`;avatar.alt=`${profile.kind} 人格化身`;
+document.getElementById('native-member-kind').textContent=profile.kind;document.getElementById('native-member-name').textContent=profile.name||'人格画像';document.getElementById('native-member-confidence').textContent=`${profile.confidence||'--'}%`;document.getElementById('native-member-count').textContent=completed;
+document.getElementById('native-member-report').href=profile.reportPath||'/history';
+const next=[40,80,120,200].find(count=>count>completed);
+document.querySelectorAll('[data-member-depth]').forEach(link=>{const count=Number(link.dataset.memberDepth);const detail=link.querySelector('small');const action=link.querySelector('i');if(count<=completed){link.href=profile.reportPath||'/history';link.classList.add('done');detail.textContent=count===completed?'当前人格基线':'已被更深结果覆盖';action.textContent='✓';}else{link.href=`/test?questions=${count}&upgrade=1`;detail.textContent=`只补 ${count-completed} 道新题`;action.textContent=count===next?'升级 →':'→';if(count===next)link.classList.add('next');}});
+})()</script>"#,
+    );
     render_page("MBTI", "home", None, vec![AppPane::new("首页", body)])
 }
 
 pub(super) fn render_history_page() -> String {
-    let records = recent_report_records(50);
     let mut body = app_heading(
         "LOCAL REPORT HISTORY",
         "测评记录",
-        "报告保存在当前设备。重新打开不会消耗次数，也可以继续查看所有专题和导出文件。",
+        "这里只显示当前设备记录的匿名报告。重新打开不会消耗次数，也可以继续查看所有专题和导出文件。",
     );
-    if records.is_empty() {
-        body.push_str(
-            r#"<div class="native-empty-state"><b>还没有测评记录</b><p>完成一次测评后，结果会自动保存在这里。</p><a class="native-primary" href="/test?questions=80&restart=1">开始测评</a></div>"#,
-        );
-    } else {
-        body.push_str("<div class=\"native-history-list\">");
-        for record in records {
-            body.push_str(&format!(
-                r#"<a href="/report/{}"><span class="native-avatar-thumb {}">{}<b>{}</b></span><div><b>{} · {}</b><small>{} 题 · 置信度 {}%</small><time data-saved-at="{}">已保存在本机</time></div><i>→</i></a>"#,
-                record.report_id,
-                role_class(&record.kind),
-                avatar_image(&record.kind, ""),
-                record.kind,
-                record.kind,
-                escape_html(record.name),
-                record.answer_count,
-                record.confidence,
-                record.saved_at,
-            ));
-        }
-        body.push_str(
-            r#"</div><script>document.querySelectorAll('[data-saved-at]').forEach(item=>{const date=new Date(Number(item.dataset.savedAt)*1000);if(!Number.isNaN(date.valueOf()))item.textContent=date.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+' · 本机保存'})</script>"#,
-        );
-    }
+    body.push_str(r#"<div id="native-user-history" class="native-history-list"></div><div id="native-user-history-empty" class="native-empty-state"><b>还没有测评记录</b><p>完成一次测评后，结果会自动保存在这里。</p><a class="native-primary" href="/test?questions=40">开始测评</a></div>
+<script>(()=>{let profile={};try{profile=JSON.parse(localStorage.getItem('mbti-user-memory-v1')||'{}')}catch(_){}const history=Array.isArray(profile.history)?profile.history:[];if(!history.length)return;const safe=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));document.getElementById('native-user-history-empty').hidden=true;const list=document.getElementById('native-user-history');history.forEach(item=>{if(!item||!item.reportPath||!/^\/report\/[a-zA-Z0-9-]+$/.test(item.reportPath)||!/^(INTJ|INTP|ENTJ|ENTP|INFJ|INFP|ENFJ|ENFP|ISTJ|ISFJ|ESTJ|ESFJ|ISTP|ISFP|ESTP|ESFP)$/.test(item.kind||''))return;const link=document.createElement('a');link.href=item.reportPath;const kind=item.kind;const date=item.completedAt?new Date(item.completedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'本机保存';link.innerHTML=`<span class="native-avatar-thumb"><img src="/assets/personality-avatars/${kind.toLowerCase()}.webp" alt=""><b>${safe(kind)}</b></span><div><b>${safe(kind)} · ${safe(item.name||'人格报告')}</b><small>${safe(item.completedCount||'--')} 题 · 置信度 ${safe(item.confidence||'--')}%</small><time>${safe(date)} · 本机保存</time></div><i>→</i>`;list.appendChild(link);});})()</script>"#);
     render_page(
         "测评记录",
         "home",
@@ -873,8 +874,13 @@ pub(super) fn render_report_page(
     );
     if report_id.is_some() {
         overview.push_str(
-            r#"<div class="native-saved-note"><span>✓ 报告已保存在当前设备</span><a href="/history">查看测评记录 →</a></div><script>(()=>{const pending=sessionStorage.getItem('mbti-pending-assessment');if(pending){localStorage.removeItem(pending);sessionStorage.removeItem('mbti-pending-assessment')}localStorage.setItem('mbti-last-report',location.pathname)})()</script>"#,
+            r#"<div class="native-saved-note"><span>✓ 人格与答案已保存在当前设备</span><a href="/history">查看测评记录 →</a></div>"#,
         );
+        overview.push_str(&user_memory_script(
+            answers,
+            result,
+            report_id.expect("checked report id"),
+        ));
     }
     overview.push_str("<div class=\"native-dimension-list\">");
     for dimension in result.dimensions {
@@ -1030,7 +1036,7 @@ pub(super) fn render_test_page(question_count: usize) -> String {
     let mut html = format!(
         r#"<!doctype html><html lang="zh-CN" class="app-native"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>MBTI 测评</title><link rel="stylesheet" href="/assets/app-native.css"></head><body class="native-assessment">
 <header class="assessment-top"><a href="/" aria-label="退出测评">←</a><div><small id="assessment-stage-kicker">阶段 1</small><b id="assessment-stage-name">核心偏好</b></div><strong><span id="assessment-current">1</span> / {}</strong></header>
-<div class="assessment-progress"><span id="assessment-progress-bar"></span></div>
+<div class="assessment-progress"><span id="assessment-progress-bar"></span></div><div class="native-assessment-memory" id="native-assessment-memory" hidden></div>
 <form id="native-test" class="assessment-form" method="post" action="/report" data-count="{}">"#,
         questions.len(),
         question_count
@@ -1071,16 +1077,22 @@ pub(super) fn render_test_page(question_count: usize) -> String {
   const stageName = document.getElementById('assessment-stage-name');
   const stageKicker = document.getElementById('assessment-stage-kicker');
   const status = document.getElementById('assessment-status');
+  const memoryNote = document.getElementById('native-assessment-memory');
   const key = `mbti-native-assessment-${form.dataset.count}`;
   const requestUrl = new URL(location.href);
-  if (requestUrl.searchParams.get('restart') === '1') {
+  const freshStart = requestUrl.searchParams.get('restart') === '1';
+  if (freshStart) {
     localStorage.removeItem(key);
     requestUrl.searchParams.delete('restart');
     history.replaceState(null, '', requestUrl.pathname + requestUrl.search + requestUrl.hash);
   }
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(key) || '{}'); } catch (_) {}
-  Object.entries(saved.answers || {}).forEach(([name, value]) => {
+  let profile = {};
+  try { profile = JSON.parse(localStorage.getItem('mbti-user-memory-v1') || '{}'); } catch (_) {}
+  const inheritedAnswers = freshStart ? {} : (profile.answers || {});
+  const restoredAnswers = {...inheritedAnswers, ...(saved.answers || {})};
+  Object.entries(restoredAnswers).forEach(([name, value]) => {
     const input = form.querySelector(`input[name="${name}"][value="${value}"]`);
     if (input) input.checked = true;
   });
@@ -1088,7 +1100,19 @@ pub(super) fn render_test_page(question_count: usize) -> String {
     const input = form.querySelector(`input[name="${name}"]`);
     return input?.closest('.native-question')?.dataset.index;
   }).filter(index => index !== undefined));
-  let current = Math.max(0, Math.min(Number(saved.step) || 0, questions.length - 1));
+  Object.keys(inheritedAnswers).forEach(name => {
+    const input = form.querySelector(`input[name="${name}"]`);
+    const index = input?.closest('.native-question')?.dataset.index;
+    if (index !== undefined) answeredQuestions.add(index);
+  });
+  const reusedCount = questions.filter(question => question.querySelector('input:checked')).length;
+  const upgradeMode = requestUrl.searchParams.get('upgrade') === '1' && reusedCount > 0;
+  const firstMissing = questions.findIndex(question => !question.querySelector('input:checked'));
+  let current = upgradeMode && firstMissing >= 0 ? firstMissing : Math.max(0, Math.min(Number(saved.step) || 0, questions.length - 1));
+  if (upgradeMode && reusedCount < questions.length) {
+    memoryNote.hidden = false;
+    memoryNote.textContent = `已复用 ${reusedCount} 题 · 本次补充 ${questions.length - reusedCount} 题`;
+  }
   const answers = () => Object.fromEntries([...form.querySelectorAll('input:checked')].map(input => [input.name, input.value]));
   const selected = () => Boolean(questions[current].querySelector('input:checked'));
   const persist = () => localStorage.setItem(key, JSON.stringify({step:current, answers:answers()}));
@@ -1268,6 +1292,7 @@ button, select { font: inherit; }
 .native-home-title b { font-size:16px; }
 .native-home-title span,.native-home-title a { color:var(--teal-dark); font-size:9px; font-weight:850; }
 .native-window:has(.native-home-hero) { display:flex; flex-direction:column; padding:12px 14px 9px; overflow:hidden; }
+.native-home-state,.native-member-home { min-height:0; height:100%; display:flex; flex-direction:column; }.native-home-state[hidden],.native-member-home[hidden] { display:none; }
 .native-depth-list { min-height:0; flex:1 1 auto; display:grid; grid-template-rows:repeat(4,minmax(0,1fr)); border-top:1px solid var(--line); }
 .native-depth-list a { min-height:0; display:grid; grid-template-columns:48px minmax(0,1fr) 20px; gap:10px; align-items:center; padding:6px 4px; border-bottom:1px solid var(--line); }
 .native-depth-list > a > strong { color:var(--teal-dark); font-size:1.55rem; }
@@ -1275,6 +1300,12 @@ button, select { font: inherit; }
 .native-depth-list b { font-size:13px; }
 .native-depth-list small { color:var(--muted); font-size:9px; }
 .native-depth-list i { color:var(--teal-dark); font-style:normal; font-weight:900; }
+.native-member-card { flex:0 0 174px; display:grid; grid-template-columns:128px minmax(0,1fr); grid-template-rows:minmax(0,1fr) 36px; gap:0 12px; overflow:hidden; background:#e8f4f1; }
+.native-member-card > img { grid-row:1 / 3; width:128px; height:174px; object-fit:cover; object-position:center 35%; }
+.native-member-card > div { min-width:0; display:grid; align-content:center; gap:3px; padding:10px 10px 4px 0; }
+.native-member-card small { color:var(--teal-dark); font-size:9px; font-weight:900; letter-spacing:.08em; }.native-member-card strong { font-size:1.8rem; line-height:1; }.native-member-card b { overflow:hidden; font-size:12px; text-overflow:ellipsis; white-space:nowrap; }.native-member-card span { color:var(--muted); font-size:9px; }.native-member-card span i { color:var(--teal-dark); font-style:normal; font-weight:900; }
+.native-member-card > a { display:flex; align-items:center; align-self:stretch; padding-right:10px; border-top:1px solid #c8ddd8; color:var(--teal-dark); font-size:10px; font-weight:900; }
+.native-member-depths a.done { opacity:.66; }.native-member-depths a.next { margin-inline:-4px; padding-inline:8px; background:#f1eefa; box-shadow:inset 3px 0 #7656a6; }
 .native-visual { min-height:190px; display:grid; place-content:center; margin-top:18px; border-left:5px solid var(--teal); background:linear-gradient(120deg,#e7f4f1,#f1edfb); text-align:center; }
 .native-visual b { color:var(--teal-dark); font-size:4.35rem; line-height:1; }
 .native-visual span { margin-top:10px; color:var(--muted); font-weight:800; }
@@ -1318,6 +1349,7 @@ blockquote { margin:15px 0 0; padding:13px 14px; border-left:3px solid var(--vio
 body.native-assessment { grid-template-rows:58px 4px minmax(0,1fr); background:#fff; }
 .assessment-top { display:grid; grid-template-columns:52px minmax(0,1fr) 64px; align-items:center; padding:7px 12px; border-bottom:1px solid var(--line); }.assessment-top > a { font-size:22px; }.assessment-top > div { display:grid; justify-items:center; line-height:1.1; }.assessment-top small { color:var(--teal-dark); font-size:9px; font-weight:900; }.assessment-top b { margin-top:4px; font-size:13px; }.assessment-top > strong { justify-self:end; font-size:11px; }.assessment-top > strong span { font-size:18px; }
 .assessment-progress { overflow:hidden; background:#e9eeec; }.assessment-progress span { height:100%; display:block; width:0; background:linear-gradient(90deg,var(--teal),var(--violet)); transition:width .2s; }
+.native-assessment-memory { position:absolute; z-index:3; top:55px; left:50%; max-width:calc(100% - 28px); padding:5px 10px; color:#29675e; background:#e8f4f1; border:1px solid #c9dfda; font-size:9px; font-weight:850; transform:translateX(-50%); white-space:nowrap; }
 .assessment-form { min-height:0; display:grid; grid-template-rows:minmax(0,1fr) 62px; overflow:hidden; }.native-question { min-width:0; min-height:0; margin:0; padding:16px; overflow-y:auto; border:0; background:#fff; }.native-question[hidden] { display:none; }.native-question.forward { animation:native-forward .2s both; }.native-question.back { animation:native-back .2s both; }
 .native-question legend { width:100%; display:grid; gap:4px; }.native-question legend small { color:var(--teal-dark); font-size:10px; font-weight:900; }.native-question legend em { color:var(--muted); font-size:10px; font-style:normal; }.native-question legend b { margin-top:4px; font-size:1.15rem; line-height:1.25; }
 .native-poles { display:grid; gap:7px; margin-top:14px; }.native-poles article { min-height:62px; display:grid; grid-template-columns:30px minmax(0,1fr); gap:9px; align-items:center; padding:10px; border-left:3px solid var(--teal); background:#f1f5f3; }.native-poles article:last-child { border-color:var(--violet); background:#f5f2fb; }.native-poles article span { width:28px; height:28px; display:grid; place-items:center; color:#fff; background:var(--teal); font-size:11px; font-weight:900; }.native-poles article:last-child span { background:var(--violet); }.native-poles p { margin:0; font-size:12px; line-height:1.45; }.native-poles > i { color:var(--muted); font-size:9px; font-style:normal; text-align:center; }
