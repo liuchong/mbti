@@ -13,8 +13,9 @@ class NavigationPolicyTest {
         assertFalse(NavigationPolicy.isLocalAppUrl("http://127.0.0.1:9999/", 43127))
     }
 
-    @Test fun restoresOnlyPathAndQuery() {
+    @Test fun restoresPathQueryAndInPagePosition() {
         assertEquals("/report?id=abc", NavigationPolicy.pathForRestore("http://127.0.0.1:43127/report?id=abc", 43127))
+        assertEquals("/?questions=40#test", NavigationPolicy.pathForRestore("http://127.0.0.1:43127/?questions=40#test", 43127))
         assertEquals(null, NavigationPolicy.pathForRestore("https://example.com/report", 43127))
     }
 }

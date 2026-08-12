@@ -1,7 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" role="img" aria-labelledby="title desc">
-  <title id="title">MBTI 人格罗盘图标</title>
-  <desc id="desc">集中在画面中央的紫色圆章与米白、青绿双色罗盘指针</desc>
-  <circle cx="54" cy="54" r="27" fill="#7656A6"/>
-  <path d="M54 34L43 54L54 74Z" fill="#F8F4EA"/>
-  <path d="M54 34L65 54L54 74Z" fill="#2F8F83"/>
+  <title id="title">MBTI 人格足迹图标</title>
+  <desc id="desc">四枚紫青色趾垫围绕深墨色掌垫，掌心嵌入米白与金色人格罗盘</desc>
+  <g transform="rotate(-28 34 35)">
+    <ellipse cx="34" cy="35" rx="6.5" ry="9.5" fill="#7656A6"/>
+  </g>
+  <g transform="rotate(-8 47.5 29.5)">
+    <ellipse cx="47.5" cy="29.5" rx="6.5" ry="9.5" fill="#9276B8"/>
+  </g>
+  <g transform="rotate(8 60.5 29.5)">
+    <ellipse cx="60.5" cy="29.5" rx="6.5" ry="9.5" fill="#2F8F83"/>
+  </g>
+  <g transform="rotate(28 74 35)">
+    <ellipse cx="74" cy="35" rx="6.5" ry="9.5" fill="#62A99F"/>
+  </g>
+  <path d="M54 45C45 45 36 53 34 64C32 73 37 82 45 83C49 84 52 81 54 80C56 81 59 84 63 83C71 82 76 73 74 64C72 53 63 45 54 45Z" fill="#34323B"/>
+  <path d="M54 52L45 66L54 80Z" fill="#F8F4EA"/>
+  <path d="M54 52L63 66L54 80Z" fill="#E2B65C"/>
 </svg>

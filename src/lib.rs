@@ -10,6 +10,8 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod app_ui;
+
 #[derive(Clone, Copy)]
 struct Question {
     id: &'static str,
@@ -39,6 +41,62 @@ enum Pair {
     TF,
     JP,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuestionStage {
+    Core,
+    Context,
+    Contrast,
+    Calibration,
+}
+
+impl QuestionStage {
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Context => "context",
+            Self::Contrast => "contrast",
+            Self::Calibration => "calibration",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Core => "核心偏好",
+            Self::Context => "跨场景稳定性",
+            Self::Contrast => "相近倾向辨析",
+            Self::Calibration => "压力与反向校准",
+        }
+    }
+
+    fn summary(self) -> &'static str {
+        match self {
+            Self::Core => "识别四个维度中最自然、最稳定的基础偏好。",
+            Self::Context => "把同一偏好放进学习、工作、关系与独处等不同情境复核。",
+            Self::Contrast => "用更接近、更难二选一的行为对照，辨别边界与弱偏好。",
+            Self::Calibration => "加入压力状态、反向表述和低频场景，降低迎合式作答的影响。",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct StagedQuestion {
+    question: TestQuestion,
+    stage: QuestionStage,
+}
+
+const QUESTION_COUNT_OPTIONS: [usize; 4] = [40, 80, 120, 200];
+const DEFAULT_QUESTION_COUNT: usize = 80;
+
+// Each dimension owns 50 questions. These curated local ordinals deliberately
+// mix the original item blocks: a larger questionnaire adds a new measurement
+// purpose instead of merely taking a longer prefix of the same list.
+const CORE_ORDINALS: &[usize] = &[0, 1, 2, 4, 6, 8, 10, 12, 16, 18];
+const CONTEXT_ORDINALS: &[usize] = &[3, 5, 7, 9, 11, 13, 17, 19, 20, 22];
+const CONTRAST_ORDINALS: &[usize] = &[14, 15, 21, 23, 24, 25, 26, 27, 28, 29];
+const CALIBRATION_ORDINALS: &[usize] = &[
+    30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+];
 
 struct ResultModel {
     kind: String,
@@ -1870,6 +1928,86 @@ fn all_questions() -> Vec<TestQuestion> {
     questions
 }
 
+fn pair_index(question: &TestQuestion) -> usize {
+    match (question.left, question.right) {
+        ('E', 'I') | ('I', 'E') => 0,
+        ('S', 'N') | ('N', 'S') => 1,
+        ('T', 'F') | ('F', 'T') => 2,
+        ('J', 'P') | ('P', 'J') => 3,
+        _ => 0,
+    }
+}
+
+fn normalize_question_count(requested: Option<usize>) -> usize {
+    requested
+        .filter(|count| QUESTION_COUNT_OPTIONS.contains(count))
+        .unwrap_or(DEFAULT_QUESTION_COUNT)
+}
+
+fn question_count_from_query(query: &str) -> usize {
+    let requested = query.split('&').find_map(|part| {
+        let (key, value) = part.split_once('=')?;
+        (key == "questions")
+            .then(|| value.parse::<usize>().ok())
+            .flatten()
+    });
+    normalize_question_count(requested)
+}
+
+fn stage_blueprint() -> [(QuestionStage, &'static [usize]); 4] {
+    [
+        (QuestionStage::Core, CORE_ORDINALS),
+        (QuestionStage::Context, CONTEXT_ORDINALS),
+        (QuestionStage::Contrast, CONTRAST_ORDINALS),
+        (QuestionStage::Calibration, CALIBRATION_ORDINALS),
+    ]
+}
+
+fn stage_count_for_questionnaire(count: usize) -> usize {
+    match normalize_question_count(Some(count)) {
+        40 => 1,
+        80 => 2,
+        120 => 3,
+        _ => 4,
+    }
+}
+
+fn staged_questions_for_count(requested: usize) -> Vec<StagedQuestion> {
+    let count = normalize_question_count(Some(requested));
+    let mut buckets: [Vec<TestQuestion>; 4] = std::array::from_fn(|_| Vec::new());
+    for question in all_questions() {
+        buckets[pair_index(&question)].push(question);
+    }
+
+    let mut selected = Vec::with_capacity(count);
+    for (stage, ordinals) in stage_blueprint()
+        .into_iter()
+        .take(stage_count_for_questionnaire(count))
+    {
+        for ordinal in ordinals {
+            for bucket in &buckets {
+                if let Some(question) = bucket.get(*ordinal) {
+                    let mut question = question.clone();
+                    if stage == QuestionStage::Calibration && ordinal % 2 == 0 {
+                        std::mem::swap(&mut question.left, &mut question.right);
+                        std::mem::swap(&mut question.left_label, &mut question.right_label);
+                    }
+                    selected.push(StagedQuestion { question, stage });
+                }
+            }
+        }
+    }
+    selected
+}
+
+#[cfg(test)]
+fn questions_for_count(requested: usize) -> Vec<TestQuestion> {
+    staged_questions_for_count(requested)
+        .into_iter()
+        .map(|item| item.question)
+        .collect()
+}
+
 static DATA_ROOT: OnceLock<RwLock<PathBuf>> = OnceLock::new();
 static EMBEDDED_SERVER_PORT: Mutex<Option<u16>> = Mutex::new(None);
 
@@ -1922,22 +2060,134 @@ fn serve_listener(listener: TcpListener) -> std::io::Result<()> {
     Ok(())
 }
 
+const MAX_HTTP_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+
+fn content_length(head: &[u8]) -> std::io::Result<usize> {
+    let head = String::from_utf8_lossy(head);
+    for line in head.lines() {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                return value.trim().parse::<usize>().map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "invalid HTTP Content-Length",
+                    )
+                });
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn read_http_request(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
+    let mut request = Vec::with_capacity(8192);
+    let mut expected_len = None;
+    let mut chunk = [0_u8; 4096];
+
+    loop {
+        if expected_len.is_some_and(|expected| request.len() >= expected) {
+            break;
+        }
+        let read = reader.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        request.extend_from_slice(&chunk[..read]);
+        if request.len() > MAX_HTTP_REQUEST_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP request exceeds size limit",
+            ));
+        }
+        if expected_len.is_none() {
+            if let Some(header_end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                let body_len = content_length(&request[..header_end])?;
+                let total = header_end + 4 + body_len;
+                if total > MAX_HTTP_REQUEST_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "HTTP request body exceeds size limit",
+                    ));
+                }
+                expected_len = Some(total);
+            }
+        }
+    }
+
+    let expected = expected_len.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "HTTP headers were not received completely",
+        )
+    })?;
+    if request.len() < expected {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "HTTP body was not received completely",
+        ));
+    }
+    request.truncate(expected);
+    Ok(request)
+}
+
 fn handle(mut stream: TcpStream) -> std::io::Result<()> {
-    let mut buffer = vec![0; 1024 * 1024];
-    let size = stream.read(&mut buffer)?;
-    let request = String::from_utf8_lossy(&buffer[..size]).to_string();
+    let request = String::from_utf8_lossy(&read_http_request(&mut stream)?).to_string();
     let mut parts = request.split("\r\n\r\n");
     let head = parts.next().unwrap_or_default();
     let body = parts.next().unwrap_or_default();
     let request_line = head.lines().next().unwrap_or_default();
     let route: Vec<&str> = request_line.split_whitespace().collect();
     let method = route.get(0).copied().unwrap_or("GET");
-    let path = route.get(1).copied().unwrap_or("/");
+    let target = route.get(1).copied().unwrap_or("/");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let app_request = head.lines().any(|line| {
+        line.get(..11)
+            .map(|prefix| prefix.eq_ignore_ascii_case("user-agent:"))
+            .unwrap_or(false)
+            && line.contains("MBTIApp/")
+    });
 
     match (method, path) {
-        ("GET", "/") => respond_html(&mut stream, &render_test_page()),
-        ("GET", "/types") => respond_html(&mut stream, &render_types_page()),
-        ("GET", "/compatibility") => respond_html(&mut stream, &render_compatibility_landing()),
+        ("GET", "/") => respond_html(
+            &mut stream,
+            &if app_request {
+                app_ui::render_home_page()
+            } else {
+                render_home_page()
+            },
+        ),
+        ("GET", "/test") => respond_html(
+            &mut stream,
+            &if app_request {
+                app_ui::render_test_page(question_count_from_query(query))
+            } else {
+                render_test_page(question_count_from_query(query))
+            },
+        ),
+        ("GET", "/types") => respond_html(
+            &mut stream,
+            &if app_request {
+                app_ui::render_types_page()
+            } else {
+                render_types_page()
+            },
+        ),
+        ("GET", "/history") => respond_html(
+            &mut stream,
+            &if app_request {
+                app_ui::render_history_page()
+            } else {
+                render_history_page()
+            },
+        ),
+        ("GET", "/compatibility") => respond_html(
+            &mut stream,
+            &if app_request {
+                app_ui::render_compatibility_landing()
+            } else {
+                render_compatibility_landing()
+            },
+        ),
         ("GET", path) if path.starts_with("/compatibility/") => {
             let parts: Vec<&str> = path
                 .trim_start_matches("/compatibility/")
@@ -1945,7 +2195,14 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .split('/')
                 .collect();
             if parts.len() == 2 && valid_kind(parts[0]) && valid_kind(parts[1]) {
-                respond_html(&mut stream, &render_compatibility_page(parts[0], parts[1]))
+                respond_html(
+                    &mut stream,
+                    &if app_request {
+                        app_ui::render_compatibility_page(parts[0], parts[1])
+                    } else {
+                        render_compatibility_page(parts[0], parts[1])
+                    },
+                )
             } else {
                 respond(
                     &mut stream,
@@ -1956,11 +2213,25 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 )
             }
         }
-        ("GET", "/services") => respond_html(&mut stream, &render_services_page(None)),
+        ("GET", "/services") => respond_html(
+            &mut stream,
+            &if app_request {
+                app_ui::render_services_page(None)
+            } else {
+                render_services_page(None)
+            },
+        ),
         ("GET", path) if path.starts_with("/services/") => {
             let topic = path.trim_start_matches("/services/").trim_end_matches('/');
             if valid_service_topic(topic) {
-                respond_html(&mut stream, &render_services_page(Some(topic)))
+                respond_html(
+                    &mut stream,
+                    &if app_request {
+                        app_ui::render_services_page(Some(topic))
+                    } else {
+                        render_services_page(Some(topic))
+                    },
+                )
             } else {
                 respond(
                     &mut stream,
@@ -1971,7 +2242,14 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 )
             }
         }
-        ("GET", "/theory") => respond_html(&mut stream, &render_theory_page()),
+        ("GET", "/theory") => respond_html(
+            &mut stream,
+            &if app_request {
+                app_ui::render_theory_page()
+            } else {
+                render_theory_page()
+            },
+        ),
         ("GET", path) if path.starts_with("/type/") => {
             let parts: Vec<&str> = path
                 .trim_start_matches("/type/")
@@ -1981,7 +2259,14 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             let kind = parts.first().copied().unwrap_or_default();
             let topic = parts.get(1).copied();
             if valid_kind(kind) && parts.len() <= 2 && topic.map(valid_type_topic).unwrap_or(true) {
-                respond_html(&mut stream, &render_type_page(kind, topic))
+                respond_html(
+                    &mut stream,
+                    &if app_request {
+                        app_ui::render_type_page(kind, topic)
+                    } else {
+                        render_type_page(kind, topic)
+                    },
+                )
             } else {
                 respond(
                     &mut stream,
@@ -1999,8 +2284,32 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             CSS.as_bytes(),
             None,
         ),
+        ("GET", "/assets/app-native.css") => respond(
+            &mut stream,
+            "200 OK",
+            "text/css; charset=utf-8",
+            app_ui::CSS.as_bytes(),
+            None,
+        ),
         ("GET", "/assets/personality-atlas.png") => {
             respond(&mut stream, "200 OK", "image/png", PERSONALITY_ATLAS, None)
+        }
+        ("GET", path) if path.starts_with("/assets/personality-avatars/") => {
+            let kind = path
+                .trim_start_matches("/assets/personality-avatars/")
+                .strip_suffix(".webp")
+                .unwrap_or_default();
+            if let Some(bytes) = personality_avatar_asset(kind) {
+                respond(&mut stream, "200 OK", "image/webp", bytes, None)
+            } else {
+                respond(
+                    &mut stream,
+                    "404 Not Found",
+                    "text/plain; charset=utf-8",
+                    b"Personality avatar not found",
+                    None,
+                )
+            }
         }
         ("GET", "/assets/mbti-icon.svg") => respond(
             &mut stream,
@@ -2083,7 +2392,11 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 let result = score(&answers);
                 respond_html(
                     &mut stream,
-                    &render_report_page(&answers, &result, Some(report_id)),
+                    &if app_request {
+                        app_ui::render_report_page(&answers, &result, Some(report_id))
+                    } else {
+                        render_report_page(&answers, &result, Some(report_id))
+                    },
                 )
             } else {
                 respond(
@@ -2239,6 +2552,81 @@ fn load_report_answers(report_id: &str) -> Option<HashMap<String, i32>> {
     }
 }
 
+#[derive(Clone)]
+struct ReportRecord {
+    report_id: String,
+    kind: String,
+    name: &'static str,
+    answer_count: usize,
+    confidence: u8,
+    saved_at: u64,
+}
+
+fn recent_report_records(limit: usize) -> Vec<ReportRecord> {
+    let Ok(entries) = fs::read_dir(report_storage_dir()) else {
+        return Vec::new();
+    };
+    let mut records = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("answers") {
+                return None;
+            }
+            let report_id = path.file_stem()?.to_str()?.to_string();
+            let answers = load_report_answers(&report_id)?;
+            let result = score(&answers);
+            let saved_at = entry
+                .metadata()
+                .ok()?
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_secs();
+            Some(ReportRecord {
+                report_id,
+                kind: result.kind,
+                name: result.profile.name,
+                answer_count: answers.len(),
+                confidence: result.confidence,
+                saved_at,
+            })
+        })
+        .collect::<Vec<_>>();
+    records.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
+    records.truncate(limit);
+    records
+}
+
+fn render_history_page() -> String {
+    let mut html = shell_start("MBTI | 测评记录");
+    html.push_str(
+        r#"<main><section class="content-intro"><p class="eyebrow">LOCAL REPORT HISTORY</p><h1>测评记录</h1><p>完成的报告保存在当前设备，可以随时重新打开、继续阅读或导出。</p></section><section class="type-catalog">"#,
+    );
+    let records = recent_report_records(50);
+    if records.is_empty() {
+        html.push_str(
+            r#"<article class="card"><h2>还没有测评记录</h2><p>完成一次测评后，报告会自动出现在这里。</p><a class="primary" href="/#length">开始测评</a></article>"#,
+        );
+    } else {
+        for record in records {
+            html.push_str(&format!(
+                r#"<a class="type-tile" href="/report/{}"><div><strong>{}</strong><span>{}</span></div><div><h3>{}</h3><p>{} 题 · 置信度 {}% · 已保存在本机</p></div></a>"#,
+                record.report_id,
+                record.kind,
+                escape_html(record.name),
+                record.kind,
+                record.answer_count,
+                record.confidence,
+            ));
+        }
+    }
+    html.push_str("</section></main>");
+    html.push_str(&shell_end());
+    html
+}
+
 fn valid_report_id(report_id: &str) -> bool {
     (8..=80).contains(&report_id.len())
         && report_id
@@ -2246,7 +2634,7 @@ fn valid_report_id(report_id: &str) -> bool {
             .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
 }
 
-const REPORT_EXPORT_VERSION: &str = "initial-editorial-cjk";
+const REPORT_EXPORT_VERSION: &str = "initial-complete-compact-v3";
 
 fn cached_export(report_id: &str, format: &str) -> Option<(Vec<u8>, ResultModel)> {
     if !valid_report_id(report_id) || !matches!(format, "docx" | "pdf") {
@@ -2274,117 +2662,339 @@ fn cached_export(report_id: &str, format: &str) -> Option<(Vec<u8>, ResultModel)
     Some((bytes, result))
 }
 
-fn render_test_page() -> String {
+fn render_question_count_options(selected: usize) -> String {
+    let options = [
+        (40, "核心探索", "约 6 分钟", "基础偏好 · 四维各 10 题"),
+        (80, "稳定复核", "约 12 分钟", "增加跨场景一致性验证"),
+        (120, "深度辨析", "约 18 分钟", "增加相近倾向与边界辨析"),
+        (200, "完整校准", "约 30 分钟", "增加压力情境与反向校验"),
+    ];
+    options
+        .iter()
+        .map(|(count, name, duration, summary)| {
+            let active = if *count == selected { " active" } else { "" };
+            let marker = if *count == DEFAULT_QUESTION_COUNT {
+                "<i>推荐</i>"
+            } else {
+                ""
+            };
+            format!(
+                r#"<a class="length-option{}" href="/test?questions={}" aria-current="{}"><span>{}</span><strong>{}</strong><b>{}</b><small>{}</small>{}</a>"#,
+                active,
+                count,
+                if *count == selected { "true" } else { "false" },
+                count,
+                name,
+                duration,
+                summary,
+                marker,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn render_stage_rail(question_count: usize) -> String {
+    stage_blueprint()
+        .into_iter()
+        .take(stage_count_for_questionnaire(question_count))
+        .enumerate()
+        .map(|(index, (stage, ordinals))| {
+            format!(
+                r#"<div class="stage-step{}" data-stage-step="{}"><span>{:02}</span><b>{}</b><small>{} 题</small></div>"#,
+                if index == 0 { " active" } else { "" },
+                stage.slug(),
+                index + 1,
+                stage.name(),
+                ordinals.len() * 4,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn render_home_page() -> String {
     let mut html = shell_start("MBTI | 免费完整16型人格测验");
-    let questions = all_questions();
+    html.push_str(r#"<script>document.documentElement.classList.add('home-mode')</script>"#);
     html.push_str(&format!(
-        r##"<main>
-<section class="hero">
+        r##"<main class="home-main">
+<section class="app-home-intro app-only">
+  <p>今日探索</p>
+  <h1>更了解自己，<br>也更从容地理解他人。</h1>
+  <div><span>4 档深度</span><span>7 点量表</span><span>完整报告</span></div>
+</section>
+<section class="hero compact-hero">
   <div class="hero-copy">
-    <p class="eyebrow">MBTI</p>
-    <h1>200 题 16 型人格完整测验</h1>
-    <p>参考主流 MBTI/16Personalities 的体验：4 档强制选择、四维百分比、类型画像、认知功能、职业规划、人际关系、压力成长和咨询式后续分析。核心计分与导出全部由 Rust 服务端完成。</p>
-    <div class="hero-actions"><a href="#test" class="primary">开始测试</a><a href="#scope">报告包含什么</a></div>
+    <p class="eyebrow">MBTI PERSONALITY ASSESSMENT</p>
+    <h1>不是四份长短不同的题单，<br>而是四层逐步深入的测评</h1>
+    <p>从核心偏好到压力校准，每一档都均衡覆盖 E/I、S/N、T/F、J/P。完整报告、职业规划、人际关系与成长分析全部免费。</p>
+    <div class="hero-actions"><a href="#length" class="primary">选择测评深度</a><a href="/types">浏览 16 种人格</a></div>
   </div>
-  <aside class="hero-panel" aria-label="报告模块">
-    <strong>{}</strong>
-    <span>道情境题</span>
-    <div class="chip-grid">
-      <b>4 档选择</b><b>四维百分比</b><b>认知功能</b><b>职业规划</b><b>咨询分析</b><b>N/P 区分</b><b>Word 美化</b><b>PDF 美化</b>
-    </div>
+  <aside class="hero-panel methodology-panel" aria-label="测评方法">
+    <span>ASSESSMENT MODEL</span>
+    <strong>4 × 4</strong>
+    <p>四个心理偏好维度<br>四层递进测量结构</p>
+    <div class="chip-grid"><b>7 级量表</b><b>含中间项</b><b>四维均衡</b><b>断点保留</b></div>
   </aside>
 </section>
-<section id="scope" class="scope">
-  <h2>同类网站常见功能，这里直接免费包含</h2>
-  <div class="scope-grid">
-    <article><b>测试流程</b><span>移动端友好、双端量表、进度提示、无需登录。</span></article>
-    <article><b>结果仪表盘</b><span>四字母类型、NT/NF/SJ/SP 角色、维度百分比、清晰度。</span></article>
-    <article><b>深度报告</b><span>优势、盲点、认知功能、职业、人际、沟通、压力、团队角色、成长建议。</span></article>
-    <article><b>咨询分析</b><span>职业规划、岗位匹配、行业环境、学习路径、面试表达、关系和压力管理。</span></article>
+<section id="length" class="length-picker focused-picker" aria-labelledby="length-title">
+  <div class="section-head compact-head">
+    <p class="eyebrow">CHOOSE YOUR DEPTH</p>
+    <h2 id="length-title">选择本次测评深度</h2>
+    <p>每增加一档，都会开启新的题目类别和分析层级；不是机械增加相似题。</p>
   </div>
-</section>"##,
-        questions.len()
+  <div class="length-options">{}</div>
+</section>
+<section class="stage-explainer" aria-label="四层测评结构">
+  <article><span>01</span><div><b>核心偏好</b><p>从能量、信息、判断和生活方式识别自然倾向。</p></div></article>
+  <article><span>02</span><div><b>跨场景稳定性</b><p>在工作、学习、关系与独处中复核同一偏好。</p></div></article>
+  <article><span>03</span><div><b>相近倾向辨析</b><p>加入更难二选一的对照，识别弱偏好和边界。</p></div></article>
+  <article><span>04</span><div><b>压力与反向校准</b><p>用压力状态和反向表述降低迎合式作答影响。</p></div></article>
+</section>
+</main>"##,
+        render_question_count_options(DEFAULT_QUESTION_COUNT),
+    ));
+    html.push_str(&shell_end());
+    html
+}
+
+fn render_test_page(question_count: usize) -> String {
+    let question_count = normalize_question_count(Some(question_count));
+    let mut html = shell_start("MBTI | 人格测评进行中");
+    html.push_str(r#"<script>document.documentElement.classList.add('assessment-mode')</script>"#);
+    let questions = staged_questions_for_count(question_count);
+    html.push_str(&format!(
+        r#"<main class="assessment-main">
+<section class="assessment-shell" data-question-count="{}">
+  <header class="assessment-header">
+    <a class="assessment-exit" href="/" aria-label="返回题量选择">← <span>退出测评</span></a>
+    <div class="assessment-heading">
+      <span id="stage-kicker">阶段 1</span>
+      <b id="stage-name">核心偏好</b>
+    </div>
+    <div class="assessment-counter"><b id="question-current">1</b><span>/ {}</span></div>
+  </header>
+  <div class="assessment-progress" aria-label="答题进度"><span id="progress-bar"></span></div>
+  <div class="stage-rail">{}</div>
+  <div class="stage-context" id="stage-context">{}</div>
+"#,
+        question_count,
+        questions.len(),
+        render_stage_rail(question_count),
+        QuestionStage::Core.summary(),
     ));
 
-    html.push_str(&role_showcase());
     html.push_str(
-        r#"<section class="suite-strip">
-  <article><span>Career</span><h2>职业发展套件</h2><p>把人格倾向转成岗位匹配、行业环境、简历表达和 30 天行动计划。</p></article>
-  <article><span>Relationship</span><h2>关系沟通套件</h2><p>解释亲密关系、朋友关系、团队协作中的表达方式、边界和冲突修复。</p></article>
-  <article><span>Growth</span><h2>成长咨询套件</h2><p>根据四维强弱组合，生成压力信号、盲点校准和可执行成长建议。</p></article>
-</section>"#,
+        r#"<form id="test" method="post" action="/report" class="assessment-form" novalidate>"#,
     );
 
-    html.push_str(
-        r#"
-<form id="test" method="post" action="/report" class="test-form">
-  <div class="form-head">
-    <p class="eyebrow">开始作答</p>
-    <h2>选择更像你的那一侧</h2>
-    <p>每题 4 档：左侧强烈符合、左侧有点符合、右侧有点符合、右侧强烈符合。没有中立档，目的是减少摇摆，让结果更有区分度。</p>
-  </div>"#,
-    );
-
-    for (index, question) in questions.iter().enumerate() {
+    for (index, item) in questions.iter().enumerate() {
+        let question = &item.question;
         html.push_str(&format!(
-            r#"<fieldset class="question">
-  <legend><span>{:02}</span><b>{}</b><em>{}</em></legend>
+            r#"<fieldset class="question assessment-question{}" data-question-index="{}" data-stage="{}" data-stage-name="{}" data-stage-summary="{}"{}>
+  <legend><span>问题 {:02}</span><em>{}</em><b>{}</b></legend>
   <div class="choice-grid">
-    <p class="choice-text">{}</p>
+    <div class="answer-poles">
+      <div class="choice-text left-pole"><span>A</span><p>{}</p></div>
+      <div class="choice-divider"><span>更像哪一边？</span></div>
+      <div class="choice-text right-pole"><span>B</span><p>{}</p></div>
+    </div>
     <div class="scale-wrap">
       <div class="scale" role="radiogroup" aria-label="{}">{}</div>
-      <div class="scale-caption"><span>偏左</span><span>偏右</span></div>
+      <div class="scale-caption"><span>完全像 A</span><span>两边相近</span><span>完全像 B</span></div>
     </div>
-    <p class="choice-text">{}</p>
   </div>
 </fieldset>"#,
+            if index == 0 { " active" } else { "" },
+            index,
+            item.stage.slug(),
+            item.stage.name(),
+            item.stage.summary(),
+            if index == 0 { "" } else { " hidden" },
             index + 1,
-            escape_html(&question.prompt),
             escape_html(&question.scene),
+            escape_html(&question.prompt),
             escape_html(&question.left_label),
+            escape_html(&question.right_label),
             escape_html(&question.id),
             render_scale(question),
-            escape_html(&question.right_label),
         ));
     }
 
     html.push_str(
-        r#"<div class="submit-row">
-    <button class="primary" type="submit">生成完整报告</button>
-    <span>结果页可直接导出 Word / PDF。</span>
+        r#"<div class="assessment-help"><b>A / B 只表示两段描述的位置，不代表好坏。</b><span>中间项表示两边同样像、同样不像或暂时无法判断。</span></div>
+  <div class="assessment-actions">
+    <button id="previous-question" class="secondary-action" type="button">上一题</button>
+    <p id="answer-status" role="status">选择最接近长期自然状态的答案</p>
+    <button id="next-question" class="primary" type="button">下一题</button>
+    <button id="submit-assessment" class="primary" type="submit" hidden>生成完整报告</button>
   </div>
 </form>
-</main>"#,
+</section>
+</main>
+<script>
+(() => {
+  const shell = document.querySelector('.assessment-shell');
+  const form = document.getElementById('test');
+  const questions = [...document.querySelectorAll('.assessment-question')];
+  const previous = document.getElementById('previous-question');
+  const next = document.getElementById('next-question');
+  const submit = document.getElementById('submit-assessment');
+  const status = document.getElementById('answer-status');
+  const currentLabel = document.getElementById('question-current');
+  const progress = document.getElementById('progress-bar');
+  const stageName = document.getElementById('stage-name');
+  const stageKicker = document.getElementById('stage-kicker');
+  const stageContext = document.getElementById('stage-context');
+  const storageKey = `mbti-assessment-v3-${shell.dataset.questionCount}`;
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch (_) {}
+
+  Object.entries(saved.answers || {}).forEach(([name, value]) => {
+    const input = form.querySelector(`input[name="${name}"][value="${value}"]`);
+    if (input) input.checked = true;
+  });
+
+  const hashStep = Number((location.hash.match(/q=(\d+)/) || [])[1]);
+  let current = Number.isFinite(hashStep) && hashStep > 0
+    ? hashStep - 1
+    : Math.max(0, Math.min(Number(saved.step) || 0, questions.length - 1));
+
+  function collectAnswers() {
+    return Object.fromEntries([...form.querySelectorAll('input[type="radio"]:checked')]
+      .map(input => [input.name, input.value]));
+  }
+
+  function persist() {
+    try { localStorage.setItem(storageKey, JSON.stringify({step: current, answers: collectAnswers()})); } catch (_) {}
+  }
+
+  function selected(index = current) {
+    return Boolean(questions[index].querySelector('input[type="radio"]:checked'));
+  }
+
+    function show(index, moveFocus = false, direction = 0) {
+    current = Math.max(0, Math.min(index, questions.length - 1));
+    questions.forEach((question, questionIndex) => {
+      const active = questionIndex === current;
+      question.classList.toggle('active', active);
+      question.hidden = !active;
+      });
+      const question = questions[current];
+      question.classList.remove('page-forward', 'page-back');
+      void question.offsetWidth;
+      if (direction > 0) question.classList.add('page-forward');
+      if (direction < 0) question.classList.add('page-back');
+    const stage = question.dataset.stage;
+    const stageSteps = [...document.querySelectorAll('.stage-step')];
+    const activeStage = stageSteps.findIndex(step => step.dataset.stageStep === stage);
+    stageSteps.forEach((step, index) => {
+      step.classList.toggle('active', index === activeStage);
+      step.classList.toggle('done', index < activeStage);
+    });
+    currentLabel.textContent = current + 1;
+    progress.style.width = `${((current + 1) / questions.length) * 100}%`;
+    stageName.textContent = question.dataset.stageName;
+    stageKicker.textContent = `阶段 ${activeStage + 1} / ${stageSteps.length}`;
+    stageContext.textContent = question.dataset.stageSummary;
+    previous.disabled = current === 0;
+    next.hidden = current === questions.length - 1;
+    submit.hidden = current !== questions.length - 1;
+    next.disabled = !selected();
+    submit.disabled = !selected();
+    status.textContent = selected() ? '已记录，可以继续' : '请选择最接近长期自然状态的答案';
+    history.replaceState(null, '', `${location.pathname}${location.search}#q=${current + 1}`);
+    persist();
+    if (moveFocus) question.querySelector('legend').scrollIntoView({block: 'center', behavior: 'smooth'});
+  }
+
+  form.addEventListener('change', event => {
+    if (!event.target.matches('input[type="radio"]')) return;
+    next.disabled = false;
+    submit.disabled = false;
+    status.textContent = '已记录，可以继续';
+    persist();
+  });
+    previous.addEventListener('click', () => show(current - 1, true, -1));
+  next.addEventListener('click', () => {
+    if (!selected()) {
+      status.textContent = '请先选择一个答案';
+      return;
+    }
+      show(current + 1, true, 1);
+  });
+  form.addEventListener('submit', event => {
+    const unanswered = questions.findIndex(question => !question.querySelector('input[type="radio"]:checked'));
+    if (unanswered >= 0) {
+      event.preventDefault();
+      show(unanswered, true);
+      status.textContent = '这道题还没有回答';
+      return;
+    }
+    try { localStorage.removeItem(storageKey); } catch (_) {}
+  });
+  show(current);
+})();
+</script>"#,
     );
     html.push_str(&shell_end());
     html
 }
 
 fn render_scale(question: &TestQuestion) -> String {
-    [-2_i32, -1, 1, 2]
+    [-3_i32, -2, -1, 0, 1, 2, 3]
         .iter()
         .map(|value| {
             let label = match value {
-                -2 => "强烈偏左",
-                -1 => "轻微偏左",
-                1 => "轻微偏右",
-                _ => "强烈偏右",
+                -3 => "完全偏左",
+                -2 => "明显偏左",
+                -1 => "稍微偏左",
+                0 => "两者相近",
+                1 => "稍微偏右",
+                2 => "明显偏右",
+                _ => "完全偏右",
             };
-            let strength = if (*value).abs() == 2 { " strong" } else { "" };
-            let side = if *value < 0 { " left" } else { " right" };
+            let strength = match (*value).abs() {
+                3 => " strong",
+                2 => " medium",
+                _ => "",
+            };
+            let side = if *value < 0 {
+                " left"
+            } else if *value > 0 {
+                " right"
+            } else {
+                " neutral"
+            };
+            let submitted_value = submitted_scale_value(question, *value);
             format!(
-                r#"<label class="dot-option{}{}" title="{}"><input type="radio" name="{}" value="{}" required><span>{}</span><small>{}</small></label>"#,
+                r#"<label class="dot-option{}{}" title="{}"><input type="radio" name="{}" value="{}" aria-label="{}" required><span>{}</span><small>{}</small></label>"#,
                 strength,
                 side,
                 label,
                 question.id,
-                value,
-                if *value < 0 { question.left } else { question.right },
+                submitted_value,
+                label,
+                if *value < 0 {
+                    question.left
+                } else if *value > 0 {
+                    question.right
+                } else {
+                    '·'
+                },
                 label
             )
         })
         .collect::<Vec<_>>()
         .join("")
+}
+
+fn submitted_scale_value(question: &TestQuestion, display_value: i32) -> i32 {
+    if matches!(question.left, 'I' | 'N' | 'F' | 'P') {
+        -display_value
+    } else {
+        display_value
+    }
 }
 
 fn render_export_action(
@@ -2637,6 +3247,7 @@ fn report_domain_card(kind: &str) -> String {
     html
 }
 
+#[allow(dead_code)]
 fn role_showcase() -> String {
     let groups = [
         (
@@ -2698,6 +3309,28 @@ const PERSONALITY_KINDS: [&str; 16] = [
 
 const PERSONALITY_ATLAS: &[u8] = include_bytes!("../assets/personality-atlas.png");
 const MBTI_ICON_SVG: &[u8] = include_bytes!("../assets/mbti-icon.svg");
+
+fn personality_avatar_asset(kind: &str) -> Option<&'static [u8]> {
+    Some(match kind.to_ascii_lowercase().as_str() {
+        "intj" => include_bytes!("../assets/personality-avatars/intj.webp"),
+        "intp" => include_bytes!("../assets/personality-avatars/intp.webp"),
+        "entj" => include_bytes!("../assets/personality-avatars/entj.webp"),
+        "entp" => include_bytes!("../assets/personality-avatars/entp.webp"),
+        "infj" => include_bytes!("../assets/personality-avatars/infj.webp"),
+        "infp" => include_bytes!("../assets/personality-avatars/infp.webp"),
+        "enfj" => include_bytes!("../assets/personality-avatars/enfj.webp"),
+        "enfp" => include_bytes!("../assets/personality-avatars/enfp.webp"),
+        "istj" => include_bytes!("../assets/personality-avatars/istj.webp"),
+        "isfj" => include_bytes!("../assets/personality-avatars/isfj.webp"),
+        "estj" => include_bytes!("../assets/personality-avatars/estj.webp"),
+        "esfj" => include_bytes!("../assets/personality-avatars/esfj.webp"),
+        "istp" => include_bytes!("../assets/personality-avatars/istp.webp"),
+        "isfp" => include_bytes!("../assets/personality-avatars/isfp.webp"),
+        "estp" => include_bytes!("../assets/personality-avatars/estp.webp"),
+        "esfp" => include_bytes!("../assets/personality-avatars/esfp.webp"),
+        _ => return None,
+    })
+}
 
 fn valid_kind(kind: &str) -> bool {
     PERSONALITY_KINDS.contains(&kind)
@@ -3337,7 +3970,34 @@ fn pair_action(_actor: &str, other: &str) -> String {
 
 fn relationship_scenarios(left: &str, right: &str, scores: CompatibilityScores) -> String {
     let overall = overall_score(scores);
-    let scenarios = [
+    let scenarios = relationship_scenario_scores(scores);
+    let mut html = format!(
+        r#"<section class="scenario-section"><header><p class="eyebrow">FIVE CONTEXTS</p><h2>{} × {} 在不同关系里的表现</h2><p>综合分 {} 只是总览，不同场景需要看不同能力。</p></header><div class="scenario-grid">"#,
+        left, right, overall
+    );
+    for (title, score, detail) in scenarios {
+        html.push_str(&format!(
+            r#"<article><strong>{}</strong><h3>{}</h3><p>{}</p><span>{}</span></article>"#,
+            score.min(99),
+            title,
+            detail,
+            if score >= 82 {
+                "自然优势明显"
+            } else if score >= 72 {
+                "有潜力，需要翻译"
+            } else {
+                "差异较大，适合明确规则"
+            }
+        ));
+    }
+    html.push_str("</div></section>");
+    html
+}
+
+fn relationship_scenario_scores(
+    scores: CompatibilityScores,
+) -> [(&'static str, u8, &'static str); 5] {
+    [
         (
             "爱情",
             ((scores.values as u16 + scores.repair as u16) / 2) as u8,
@@ -3363,28 +4023,7 @@ fn relationship_scenarios(left: &str, right: &str, scores: CompatibilityScores) 
             ((scores.daily as u16 + scores.repair as u16) / 2) as u8,
             "空间、家务、消费、计划与独处",
         ),
-    ];
-    let mut html = format!(
-        r#"<section class="scenario-section"><header><p class="eyebrow">FIVE CONTEXTS</p><h2>{} × {} 在不同关系里的表现</h2><p>综合分 {} 只是总览，不同场景需要看不同能力。</p></header><div class="scenario-grid">"#,
-        left, right, overall
-    );
-    for (title, score, detail) in scenarios {
-        html.push_str(&format!(
-            r#"<article><strong>{}</strong><h3>{}</h3><p>{}</p><span>{}</span></article>"#,
-            score.min(99),
-            title,
-            detail,
-            if score >= 82 {
-                "自然优势明显"
-            } else if score >= 72 {
-                "有潜力，需要翻译"
-            } else {
-                "差异较大，适合明确规则"
-            }
-        ));
-    }
-    html.push_str("</div></section>");
-    html
+    ]
 }
 
 fn explore_services_strip() -> String {
@@ -3715,7 +4354,7 @@ fn shell_start(title: &str) -> String {
     <a href="/compatibility">关系配对</a>
     <a href="/services">咨询服务</a>
     <a href="/theory">理论说明</a>
-    <a class="nav-cta" href="/#test">开始测试</a>
+    <a class="nav-cta" href="/#length">开始测试</a>
   </nav>
 </header>"#,
         escape_html(title)
@@ -3726,6 +4365,173 @@ fn shell_end() -> String {
     "</body></html>".to_string()
 }
 
+#[allow(dead_code)]
+fn legacy_shell_end() -> String {
+    r#"<nav class="app-tabbar" aria-label="App 主导航">
+  <a href="/" data-tab="home"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20h-5v-6H9v6H4z"/></svg></i><span>首页</span></a>
+  <a href="/types" data-tab="types"><i><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="2"/><rect x="14" y="4" width="6" height="6" rx="2"/><rect x="4" y="14" width="6" height="6" rx="2"/><rect x="14" y="14" width="6" height="6" rx="2"/></svg></i><span>人格</span></a>
+  <a href="/compatibility" data-tab="compatibility"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20S4.5 15.7 4.5 9.6A4.1 4.1 0 0 1 12 7.2a4.1 4.1 0 0 1 7.5 2.4C19.5 15.7 12 20 12 20z"/></svg></i><span>关系</span></a>
+  <a href="/services" data-tab="services"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V9m7 10V5m7 14v-7"/><path d="m3 7 5-4 5 3 8-4"/></svg></i><span>成长</span></a>
+</nav>
+<script>
+(() => {
+  const path = location.pathname;
+  const active = path === '/' ? 'home'
+    : path.startsWith('/type') ? 'types'
+    : path.startsWith('/compatibility') ? 'compatibility'
+    : path.startsWith('/services') ? 'services' : '';
+  document.querySelector(`[data-tab="${active}"]`)?.classList.add('active');
+  if (document.documentElement.classList.contains('native-app')) {
+    const main = document.querySelector('main:not(.home-main):not(.assessment-main)');
+    const one = (root, selector) => root?.querySelector(selector) || null;
+    const many = (root, selector) => root ? [...root.querySelectorAll(selector)] : [];
+    const screen = (label, nodes) => ({ label, nodes: nodes.filter(Boolean) });
+    const nodeLabel = (node, fallback) =>
+      (node?.querySelector('h1, h2, h3')?.textContent || fallback).trim().replace(/\s+/g, ' ').slice(0, 10);
+
+    if (main) {
+      let routeTabs = null;
+      let blueprint = [];
+
+      if (main.matches('.report-main-page')) {
+        const content = one(main, '.report-content');
+        const articles = many(content, '.report-grid > article');
+        const core = one(content, '#core');
+        blueprint = [
+          screen('结果概览', [one(content, '.report-hero'), one(content, '.export-row'), core]),
+          ...articles.filter(article => article !== core)
+            .map((article, index) => screen(nodeLabel(article, `分析 ${index + 1}`), [article])),
+        ];
+      } else if (main.matches('.type-page')) {
+        routeTabs = one(main, '.topic-nav');
+        const hero = one(main, ':scope > .type-hero');
+        const topic = one(main, ':scope > .topic-story');
+        if (topic) {
+          const topicArticles = many(topic, '.topic-sections > article');
+          blueprint = [
+            screen('类型名片', [hero]),
+            screen(nodeLabel(one(topic, ':scope > header'), '专题概览'), [one(topic, ':scope > header')]),
+            ...topicArticles.map((article, index) => screen(nodeLabel(article, `建议 ${index + 1}`), [article])),
+            screen('行动建议', [one(topic, ':scope > .action-panel')]),
+            screen('关系地图', [one(main, ':scope > .pair-strip')]),
+          ];
+        } else {
+          const story = one(main, ':scope > .story-grid');
+          blueprint = [
+            screen('类型名片', [hero]),
+            ...many(story, ':scope > article')
+              .map((article, index) => screen(nodeLabel(article, `画像 ${index + 1}`), [article])),
+            screen('生活专题', [one(main, ':scope > .domain-grid')]),
+            screen('关系地图', [one(main, ':scope > .pair-strip')]),
+          ];
+        }
+      } else if (path === '/types') {
+        blueprint = [
+          screen('人格图谱', [one(main, ':scope > .editorial-hero')]),
+          screen('16 型人格', [one(main, ':scope > .content-intro'), one(main, ':scope > .type-catalog')]),
+          screen('探索方向', [one(main, ':scope > .service-banner')]),
+        ];
+      } else if (path.startsWith('/services')) {
+        routeTabs = one(main, ':scope > .service-tabs');
+        const detail = one(main, ':scope > .service-detail');
+        blueprint = [
+          screen('成长工作室', [one(main, ':scope > .services-hero'), one(detail, ':scope > header')]),
+          ...many(detail, ':scope > div > article')
+            .map((article, index) => screen(nodeLabel(article, `方案 ${index + 1}`), [article])),
+        ];
+      } else if (main.matches('.pair-report')) {
+        blueprint = [
+          screen('关系概览', [one(main, ':scope > .pair-report-hero'), one(main, ':scope > .pair-summary')]),
+          screen('五项指标', [one(main, ':scope > .pair-metrics')]),
+          screen('关系场景', [one(main, ':scope > .scenario-section')]),
+          screen('修复对话', [one(main, ':scope > .repair-card')]),
+          screen('更多组合', [one(main, ':scope > .pair-strip')]),
+        ];
+      } else if (path === '/compatibility') {
+        blueprint = [
+          screen('关系方法', [one(main, ':scope > .pair-hero')]),
+          screen('开始配对', [one(main, ':scope > .pair-builder')]),
+          screen('典型组合', [one(main, ':scope > .content-intro'), one(main, ':scope > .featured-pairs')]),
+        ];
+      } else if (main.matches('.theory-page')) {
+        const dimensionGrid = one(main, ':scope > .theory-grid');
+        blueprint = [
+          screen('阅读方法', [one(main, ':scope > .theory-hero')]),
+          ...many(dimensionGrid, ':scope > article')
+            .map((article, index) => screen(nodeLabel(article, `维度 ${index + 1}`), [article])),
+          screen('N 与 P', [one(main, ':scope > .np-explainer')]),
+        ];
+      } else {
+        blueprint = [...main.children]
+          .filter(node => !node.matches('script, style, nav'))
+          .map((node, index) => screen(nodeLabel(node, `页面 ${index + 1}`), [node]));
+      }
+
+      blueprint = blueprint.filter(item => item.nodes.length > 0);
+      if (blueprint.length > 1) {
+        const tabs = document.createElement('nav');
+        const deck = document.createElement('div');
+        tabs.className = 'app-local-tabs';
+        deck.className = 'app-screen-deck';
+        tabs.setAttribute('aria-label', '页面分区');
+        const storageKey = `mbti-app-screen:${path}`;
+        const saved = Number(sessionStorage.getItem(storageKey) || 0);
+        let currentScreen = Math.max(0, Math.min(blueprint.length - 1, saved));
+        const screens = blueprint.map((item, index) => {
+          const pane = document.createElement('section');
+          const button = document.createElement('button');
+          pane.className = 'app-screen';
+          pane.setAttribute('aria-label', item.label);
+          item.nodes.forEach(node => pane.append(node));
+          button.type = 'button';
+          button.textContent = item.label;
+          button.setAttribute('role', 'tab');
+          button.addEventListener('click', () => activateScreen(index, index > currentScreen ? 1 : -1));
+          tabs.append(button);
+          deck.append(pane);
+          return pane;
+        });
+        const activateScreen = (index, direction = 0) => {
+          currentScreen = Math.max(0, Math.min(screens.length - 1, index));
+          screens.forEach((pane, paneIndex) => {
+            pane.classList.toggle('active', paneIndex === currentScreen);
+            pane.classList.toggle('page-back', paneIndex === currentScreen && direction < 0);
+            pane.classList.toggle('page-forward', paneIndex === currentScreen && direction > 0);
+            pane.setAttribute('aria-hidden', paneIndex === currentScreen ? 'false' : 'true');
+            if (paneIndex === currentScreen) pane.scrollTop = 0;
+          });
+          [...tabs.children].forEach((button, buttonIndex) => {
+            button.classList.toggle('active', buttonIndex === currentScreen);
+            button.setAttribute('aria-selected', buttonIndex === currentScreen ? 'true' : 'false');
+          });
+          sessionStorage.setItem(storageKey, String(currentScreen));
+          tabs.children[currentScreen]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        };
+        main.replaceChildren(...(routeTabs ? [routeTabs] : []), tabs, deck);
+        main.classList.add('app-paged-main');
+        if (routeTabs) main.classList.add('has-route-tabs');
+        activateScreen(currentScreen);
+      }
+    }
+  }
+  addEventListener('pageshow', () => document.documentElement.classList.remove('app-navigating'));
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[href]');
+    if (!link || event.defaultPrevented || link.target || link.hasAttribute('download')) return;
+    const target = new URL(link.href, location.href);
+    if (target.origin !== location.origin || target.href === location.href
+        || target.hash && target.pathname === path) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    event.preventDefault();
+    document.documentElement.classList.add('app-navigating');
+    setTimeout(() => location.assign(target.href), 150);
+  });
+})();
+</script>
+</body></html>"#
+        .to_string()
+}
+
 fn parse_answers(body: &str) -> HashMap<String, i32> {
     let mut answers = HashMap::new();
     for pair in body.split('&') {
@@ -3734,7 +4540,7 @@ fn parse_answers(body: &str) -> HashMap<String, i32> {
         let value = percent_decode(parts.next().unwrap_or_default());
         if key.starts_with('q') {
             if let Ok(number) = value.parse::<i32>() {
-                answers.insert(key, number.clamp(-2, 2));
+                answers.insert(key, number.clamp(-3, 3));
             }
         }
     }
@@ -3774,7 +4580,9 @@ fn score(answers: &HashMap<String, i32>) -> ResultModel {
     let mut p = 0.0;
 
     for question in all_questions() {
-        let answer = *answers.get(&question.id).unwrap_or(&0);
+        let Some(answer) = answers.get(&question.id).copied() else {
+            continue;
+        };
         let left_score = if answer < 0 {
             answer.abs() as f32
         } else if answer == 0 {
@@ -4542,6 +5350,45 @@ fn consulting_services_for(kind: &str) -> Vec<(&'static str, &'static str)> {
     services
 }
 
+fn preference_clarity_copy(confidence: u8) -> &'static str {
+    match confidence {
+        0..=18 => "偏好接近中线，说明你会随场景调用两端策略。阅读时应把四个维度分别看待，不必追求一个僵硬标签。",
+        19..=39 => "偏好已有方向但仍保留明显弹性。环境、角色与人生阶段可能让你的外在表现发生变化。",
+        40..=64 => "偏好相对清楚，通常会形成稳定的默认反应；成长重点是学会在关键场景主动借用另一端能力。",
+        _ => "偏好十分鲜明，优势容易被看见，也更需要警惕单一策略被过度使用。高分不代表能力更强，只代表选择更一致。",
+    }
+}
+
+fn cognitive_function_description(function: &str) -> &'static str {
+    match function.get(..2).unwrap_or("") {
+        "Ne" => {
+            "外倾直觉：从外部刺激中快速联想多种可能，擅长跨领域连接、发散创意与发现尚未成形的机会。"
+        }
+        "Ni" => "内倾直觉：在内在整合线索并形成趋势判断，擅长提炼主线、构建愿景与预判长期走向。",
+        "Se" => "外倾实感：敏锐接收当下环境中的具体信息，擅长快速反应、现场行动与把握即时机会。",
+        "Si" => {
+            "内倾实感：用既有经验、细节记忆和稳定标准校准现实，擅长复盘、维护质量与守住连续性。"
+        }
+        "Te" => "外倾思考：用外部标准、效率和可测结果组织行动，擅长拆解目标、配置资源与推动交付。",
+        "Ti" => "内倾思考：追求概念与逻辑在内部自洽，擅长建立模型、辨析定义与定位系统性问题。",
+        "Fe" => "外倾情感：感知群体情绪、关系需要和共同价值，擅长协调氛围、表达支持与建立共识。",
+        "Fi" => {
+            "内倾情感：依据个人价值和真实感受做判断，擅长保持立场、理解个体差异与进行真诚表达。"
+        }
+        _ => "认知功能描述了信息加工与决策的常用方向，不是能力等级，也不应脱离真实行为单独使用。",
+    }
+}
+
+fn compatibility_level(score: u8) -> &'static str {
+    if score >= 84 {
+        "默认语言接近"
+    } else if score >= 75 {
+        "互补潜力较好"
+    } else {
+        "需要主动翻译"
+    }
+}
+
 fn report_lines(result: &ResultModel) -> Vec<String> {
     let mut lines = vec![
         "MBTI 完整报告".to_string(),
@@ -4552,6 +5399,9 @@ fn report_lines(result: &ResultModel) -> Vec<String> {
         "一、核心画像".to_string(),
         result.profile.summary.to_string(),
         format!("一句话定位：{}", result.profile.tagline),
+        format!("如何理解清晰度：{}", preference_clarity_copy(result.confidence)),
+        "阅读建议：先看四维分布确认哪些偏好鲜明、哪些接近中线；再看认知功能理解偏好如何协作；最后把职业、学习和关系建议放回你的真实经历中验证。".to_string(),
+        "重要提醒：类型描述的是更自然的心理偏好，不等同于能力、品格、成熟度、职业资格或关系命运。一个人的经历、文化、技能与当前压力会显著影响行为。".to_string(),
         "".to_string(),
         "二、深度类型分析".to_string(),
         type_deep_summary(&result.kind),
@@ -4602,13 +5452,25 @@ fn report_lines(result: &ResultModel) -> Vec<String> {
         "七、认知功能栈".to_string(),
         functions_for(&result.kind).join(" → "),
         "认知功能栈用于解释同一四字母类型背后的心理偏好顺序。主导功能通常最自然、最省力，第四功能常在压力下变得笨拙但也是成长入口。".to_string(),
+    ]);
+    for (index, function) in functions_for(&result.kind).iter().enumerate() {
+        let position = ["主导功能", "辅助功能", "第三功能", "劣势功能"][index];
+        lines.push(format!(
+            "• {position}｜{function}：{}",
+            cognitive_function_description(function)
+        ));
+    }
+    lines.extend([
+        "功能协作提示：成熟发展不是只强化第一功能，而是让主导功能负责方向、辅助功能负责校准，第三功能提供恢复，劣势功能在安全的小场景中逐步练习。".to_string(),
         "".to_string(),
-        "八、职业方向".to_string(),
+        "八、职业定位与岗位选择".to_string(),
         result.profile.careers.join("、"),
         format!("更具体的岗位可参考：{}", precise_careers_for(&result.kind).join("、")),
         format!("适合的工作环境：{}", career_environment_for(&result.kind)),
         format!("领导与团队风格：{}", leadership_style_for(&result.kind)),
         "职业建议不是限制选择，而是提示哪类环境更可能放大你的优势。真正选择时还需要结合技能、行业、价值观和现实资源。".to_string(),
+        "岗位筛选清单：①日常核心任务是否允许你重复使用优势；②反馈周期是否符合你的动力模式；③自主度、协作密度与变化速度是否可承受；④晋升路径是否匹配专家线或管理线；⑤组织价值观是否要求你长期违背真实偏好。".to_string(),
+        "求职验证方法：选择三个真实岗位，把 JD 中每项职责标成“高能、可胜任但消耗、需要补课”三类；再访谈一位从业者核对会议密度、绩效标准和典型工作周，避免只按职业名称做决定。".to_string(),
         "".to_string(),
         "九、人际与亲密关系".to_string(),
         result.profile.relationships.join("、"),
@@ -4630,6 +5492,9 @@ fn report_lines(result: &ResultModel) -> Vec<String> {
         format!("30 天发展计划：{}", development_plan_for(&result.kind)),
         format!("下一步咨询入口：{}", next_consulting_step_for(&result.kind)),
         "建议把成长动作压到足够小：每周只选一个场景练习，比如一次反馈、一次拒绝、一次复盘或一次主动表达。".to_string(),
+        "• 第 1-30 天｜观察：记录三个高能场景、三个消耗场景和两次典型冲突，区分事实、解释、情绪与真实需要。".to_string(),
+        "• 第 31-60 天｜实验：选择一个非优势维度做低风险练习，并向可信任的人索取具体反馈；只改变一个变量，保留可比较记录。".to_string(),
+        "• 第 61-90 天｜固化：把有效做法写成个人使用说明，加入日历、复盘模板或协作约定，形成可以持续执行的环境支持。".to_string(),
         "".to_string(),
         "十四、重点说明：直觉 N 和知觉 P 的区别".to_string(),
         "直觉 N 属于 S/N 维度，回答的是“你如何获取信息”。N 更关注模式、趋势、抽象关系、象征意义和未来可能。".to_string(),
@@ -4652,13 +5517,63 @@ fn report_lines(result: &ResultModel) -> Vec<String> {
     lines.extend([
         "".to_string(),
         "十七、与其他人格相处".to_string(),
-        "关系匹配分表示默认沟通成本和互补潜力，不是爱情成功率，也不是关系成败预测。建议在网页关系中心选择另一种人格，分别查看爱情、朋友、同事、共同学习和共同生活五个场景。".to_string(),
+        "关系匹配分表示默认沟通成本和互补潜力，不是爱情成功率，也不是关系成败预测。以下关系地图覆盖全部 16 种类型，并分别给出爱情、朋友、同事、共同学习和共同生活五个场景。".to_string(),
         format!(
             "你的关系使用说明：{}",
             relationship_script_for(&result.kind)
         ),
         "".to_string(),
-        "使用边界：本报告用于自我反思与沟通，不构成心理诊断、招聘判断、医疗意见、法律意见或财务建议。".to_string(),
+        "十八、16 型关系地图".to_string(),
+    ]);
+    for other in PERSONALITY_KINDS {
+        let scores = compatibility_scores(&result.kind, other);
+        let overall = overall_score(scores);
+        let other_profile = profile_for(other);
+        lines.push(format!(
+            "【{} × {} {}｜综合 {}｜{}】",
+            result.kind,
+            other,
+            other_profile.name,
+            overall,
+            compatibility_level(overall)
+        ));
+        lines.push(format!(
+            "五项结构：对话 {} / 价值 {} / 日常 {} / 互补 {} / 修复 {}。",
+            scores.conversation, scores.values, scores.daily, scores.complement, scores.repair
+        ));
+        let scenarios = relationship_scenario_scores(scores)
+            .iter()
+            .map(|(title, score, _)| format!("{title} {score}"))
+            .collect::<Vec<_>>()
+            .join("｜");
+        lines.push(format!("场景匹配：{scenarios}。"));
+        lines.push(format!("沟通：{}", conversation_note(&result.kind, other)));
+        lines.push(format!(
+            "价值与节奏：{} {}",
+            value_note(&result.kind, other),
+            daily_note(&result.kind, other)
+        ));
+        lines.push(format!(
+            "互补与修复：{} {}",
+            complement_note(&result.kind, other),
+            repair_note(&result.kind, other)
+        ));
+        lines.push(format!("行动建议：{}", pair_action(&result.kind, other)));
+    }
+    lines.extend([
+        "".to_string(),
+        "十九、自我访谈与咨询准备".to_string(),
+        "• 职业：过去一年哪三项任务最容易进入心流？它们分别使用了什么能力、服务了什么价值、需要怎样的环境？".to_string(),
+        "• 学习：你在哪类反馈下进步最快？卡住时通常缺少目标、方法、练习、陪伴还是恢复？".to_string(),
+        "• 关系：你希望别人怎样表达在意、提出不同意见、给予空间并修复冲突？哪些需要必须明确说出来？".to_string(),
+        "• 压力：高压下你会放大哪种偏好？身体、睡眠、注意力和人际互动最早出现的预警分别是什么？".to_string(),
+        "• 成长：未来 90 天最值得改变的一个真实场景是什么？怎样定义可观察、可复盘而非抽象的进步？".to_string(),
+        "咨询前准备：带上两个成功案例、两个反复受挫案例、一份典型工作周和一个希望作出的现实决定。类型结果只作为提问地图，最终建议应由真实证据共同形成。".to_string(),
+        "".to_string(),
+        "二十、方法与使用边界".to_string(),
+        "计分说明：四个维度分别汇总相关题目的七点量表选择，换算成两端相对比例；接近 50% 表示情境弹性较高，远离 50% 表示作答偏好更一致。题量会影响覆盖深度，但不会把未测量内容伪装成确定结论。".to_string(),
+        "结果解释：同一类型内部仍存在巨大的个体差异。建议结合长期行为、他人反馈和具体情境复核；当测评结果与真实经验冲突时，应优先检查作答状态、角色压力和题意理解。".to_string(),
+        "使用边界：本报告用于自我反思、职业探索与沟通，不构成心理诊断、招聘淘汰依据、医疗意见、法律意见或财务建议。名人类型仅作文化示例，不代表本人公开认证。".to_string(),
     ]);
     lines
 }
@@ -4696,33 +5611,49 @@ fn build_docx(lines: &[String]) -> Vec<u8> {
         .join("");
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/><w:cols w:space="720"/></w:sectPr></w:body></w:document>"#,
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{}<w:sectPr><w:footerReference w:type="default" r:id="rId3"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080" w:header="600" w:footer="600"/><w:cols w:space="720"/></w:sectPr></w:body></w:document>"#,
         body
     );
     let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:docDefaults>
-    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Hiragino Sans GB" w:hAnsi="Hiragino Sans GB" w:eastAsia="Hiragino Sans GB" w:cs="Hiragino Sans GB" w:hint="eastAsia"/><w:lang w:val="zh-CN" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault>
-    <w:pPrDefault><w:pPr><w:spacing w:line="320" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Noto Sans SC" w:hAnsi="Noto Sans SC" w:eastAsia="Noto Sans SC" w:cs="Noto Sans SC" w:hint="eastAsia"/><w:lang w:val="zh-CN" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault>
+    <w:pPrDefault><w:pPr><w:spacing w:after="100" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault>
   </w:docDefaults>
-  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr><w:widowControl/><w:spacing w:after="100" w:line="300" w:lineRule="auto"/></w:pPr><w:rPr><w:color w:val="1F2633"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ReportTitle"><w:name w:val="Report Title"/><w:basedOn w:val="Normal"/><w:next w:val="ReportMeta"/><w:qFormat/><w:pPr><w:jc w:val="center"/><w:spacing w:before="2600" w:after="360"/></w:pPr><w:rPr><w:b/><w:color w:val="1F6F66"/><w:sz w:val="56"/><w:szCs w:val="56"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ReportMeta"><w:name w:val="Report Meta"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/><w:spacing w:after="100"/></w:pPr><w:rPr><w:b/><w:color w:val="7657A8"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ReportHeading1"><w:name w:val="Report Heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:pageBreakBefore/><w:spacing w:after="220"/><w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="2F8F83"/></w:pBdr><w:ind w:left="180"/><w:shd w:fill="F2F7F5"/></w:pPr><w:rPr><w:b/><w:color w:val="246F66"/><w:sz w:val="30"/><w:szCs w:val="30"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ReportHeading2"><w:name w:val="Report Heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="180" w:after="90"/></w:pPr><w:rPr><w:b/><w:color w:val="7657A8"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ReportBullet"><w:name w:val="Report Bullet"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="480" w:hanging="280"/><w:spacing w:after="80" w:line="290" w:lineRule="auto"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ReportNote"><w:name w:val="Report Note"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="180" w:right="180"/><w:spacing w:before="80" w:after="120"/><w:shd w:fill="F6F0DD"/><w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="D6A84B"/></w:pBdr></w:pPr><w:rPr><w:color w:val="4D4434"/></w:rPr></w:style>
 </w:styles>"#;
     let document_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>"#;
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#;
     let font_table = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Hiragino Sans GB"><w:altName w:val="冬青黑体简体中文"/><w:family w:val="swiss"/><w:charset w:val="86"/></w:font></w:fonts>"#;
+<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="Noto Sans SC"><w:altName w:val="思源黑体"/><w:family w:val="swiss"/><w:charset w:val="86"/><w:embedRegular r:id="rId1" w:fontKey="{A1B2C3D4-E5F6-47A8-90AB-CDEF12345678}"/></w:font></w:fonts>"#;
+    let font_table_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/NotoSansSC-MBTI.odttf"/></Relationships>"#;
+    let footer = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:pBdr><w:top w:val="single" w:sz="6" w:space="6" w:color="C8DDD8"/></w:pBdr><w:tabs><w:tab w:val="right" w:pos="10186"/></w:tabs></w:pPr><w:r><w:rPr><w:color w:val="71807C"/><w:sz w:val="17"/></w:rPr><w:t>MBTI · 深度人格报告</w:t></w:r><w:r><w:tab/></w:r><w:r><w:rPr><w:color w:val="71807C"/><w:sz w:val="17"/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:ftr>"#;
+    let numbering = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="480"/></w:tabs><w:ind w:left="480" w:hanging="280"/></w:pPr><w:rPr><w:rFonts w:ascii="Noto Sans SC" w:hAnsi="Noto Sans SC" w:eastAsia="Noto Sans SC"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#;
     let files = vec![
         (
             "[Content_Types].xml",
-            r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#.as_bytes().to_vec(),
+            r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="odttf" ContentType="application/vnd.openxmlformats-officedocument.obfuscatedFont"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#.as_bytes().to_vec(),
         ),
         (
             "_rels/.rels",
             r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.as_bytes().to_vec(),
         ),
         ("word/_rels/document.xml.rels", document_rels.as_bytes().to_vec()),
+        ("word/_rels/fontTable.xml.rels", font_table_rels.as_bytes().to_vec()),
         ("word/styles.xml", styles.as_bytes().to_vec()),
         ("word/fontTable.xml", font_table.as_bytes().to_vec()),
+        (
+            "word/fonts/NotoSansSC-MBTI.odttf",
+            obfuscate_docx_font(include_bytes!("../assets/fonts/NotoSansSC-MBTI.ttf")),
+        ),
+        ("word/footer1.xml", footer.as_bytes().to_vec()),
+        ("word/numbering.xml", numbering.as_bytes().to_vec()),
         ("word/document.xml", document.into_bytes()),
     ];
     zip_store(files)
@@ -4733,37 +5664,56 @@ fn docx_paragraph(index: usize, line: &str) -> String {
         return r#"<w:p><w:pPr><w:spacing w:after="120"/></w:pPr></w:p>"#.to_string();
     }
 
-    let text = escape_xml(line);
     let is_title = index == 0;
     let is_subtitle = index > 0 && index < 4;
     let is_heading = is_report_heading(line);
-    let (size, color, bold, spacing, shading) = if is_title {
-        ("56", "1F6F66", true, "420", None)
-    } else if is_heading {
-        ("30", "2F8F83", true, "220", Some("F6F0DD"))
+    let is_subheading = line.starts_with('【') && line.ends_with('】');
+    let is_bullet = line.starts_with("• ");
+    let is_note = [
+        "重要提醒：",
+        "阅读建议：",
+        "计分说明：",
+        "使用边界：",
+        "咨询前准备：",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix));
+    let style = if is_title {
+        "ReportTitle"
     } else if is_subtitle {
-        ("24", "7A5CFF", true, "120", None)
+        "ReportMeta"
+    } else if is_heading {
+        "ReportHeading1"
+    } else if is_subheading {
+        "ReportHeading2"
+    } else if is_bullet {
+        "ReportBullet"
+    } else if is_note {
+        "ReportNote"
     } else {
-        ("22", "1F2633", false, "140", None)
+        "Normal"
     };
-    let bold_xml = if bold { "<w:b/>" } else { "" };
-    let shading_xml = shading
-        .map(|fill| format!(r#"<w:shd w:fill="{fill}"/>"#))
-        .unwrap_or_default();
-    let paragraph_layout = if is_title {
-        r#"<w:jc w:val="center"/><w:spacing w:before="2500" w:after="420"/>"#
-    } else if is_subtitle {
-        r#"<w:jc w:val="center"/>"#
-    } else if is_heading && index < 6 {
-        r#"<w:pageBreakBefore/><w:keepNext/><w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="2F8F83"/></w:pBdr><w:ind w:left="180"/>"#
-    } else if is_heading {
-        r#"<w:keepNext/><w:pBdr><w:left w:val="single" w:sz="18" w:space="10" w:color="2F8F83"/></w:pBdr><w:ind w:left="180"/>"#
+    let text = escape_xml(line.strip_prefix("• ").unwrap_or(line));
+    let paragraph_layout = if style == "Normal" {
+        r#"<w:widowControl/><w:ind w:firstLine="420"/>"#
     } else {
-        r#"<w:widowControl/><w:ind w:firstLine="440"/>"#
+        ""
     };
     format!(
-        r#"<w:p><w:pPr><w:spacing w:after="{spacing}" w:line="320" w:lineRule="auto"/>{shading_xml}{paragraph_layout}</w:pPr><w:r><w:rPr><w:rFonts w:ascii="Hiragino Sans GB" w:hAnsi="Hiragino Sans GB" w:eastAsia="Hiragino Sans GB" w:cs="Hiragino Sans GB" w:hint="eastAsia"/><w:lang w:val="zh-CN" w:eastAsia="zh-CN"/>{bold_xml}<w:color w:val="{color}"/><w:sz w:val="{size}"/><w:szCs w:val="{size}"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+        r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{paragraph_layout}</w:pPr><w:r><w:rPr><w:rFonts w:ascii="Noto Sans SC" w:hAnsi="Noto Sans SC" w:eastAsia="Noto Sans SC" w:cs="Noto Sans SC" w:hint="eastAsia"/><w:lang w:val="zh-CN" w:eastAsia="zh-CN"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
     )
+}
+
+fn obfuscate_docx_font(font: &[u8]) -> Vec<u8> {
+    let key = [
+        0xD4, 0xC3, 0xB2, 0xA1, 0xF6, 0xE5, 0xA8, 0x47, 0x90, 0xAB, 0xCD, 0xEF, 0x12, 0x34, 0x56,
+        0x78,
+    ];
+    let mut bytes = font.to_vec();
+    for index in 0..bytes.len().min(32) {
+        bytes[index] ^= key[index % key.len()];
+    }
+    bytes
 }
 
 fn is_report_heading(line: &str) -> bool {
@@ -4785,6 +5735,9 @@ fn is_report_heading(line: &str) -> bool {
         "十五、",
         "十六、",
         "十七、",
+        "十八、",
+        "十九、",
+        "二十、",
     ]
     .iter()
     .any(|prefix| line.starts_with(prefix))
@@ -4861,23 +5814,11 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 fn build_pdf(lines: &[String]) -> Vec<u8> {
-    #[cfg(target_os = "android")]
     let font = genpdf::fonts::FontData::new(
-        include_bytes!("../assets/fonts/NotoSansSC-VF.ttf").to_vec(),
+        include_bytes!("../assets/fonts/NotoSansSC-MBTI.ttf").to_vec(),
         None,
     )
-    .expect("load bundled Noto Sans SC font");
-
-    #[cfg(not(target_os = "android"))]
-    let font =
-        genpdf::fonts::FontData::load("/System/Library/Fonts/Supplemental/NISC18030.ttf", None)
-            .or_else(|_| {
-                genpdf::fonts::FontData::load(
-                    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-                    None,
-                )
-            })
-            .expect("load Chinese-capable font");
+    .expect("load compact bundled Noto Sans SC font");
     let font_family = genpdf::fonts::FontFamily {
         regular: font.clone(),
         bold: font.clone(),
@@ -4888,10 +5829,10 @@ fn build_pdf(lines: &[String]) -> Vec<u8> {
     doc.set_title("MBTI 完整报告");
     doc.set_minimal_conformance();
     let mut decorator = genpdf::SimplePageDecorator::new();
-    decorator.set_margins(16);
+    decorator.set_margins(15);
     decorator.set_header(|page| {
         genpdf::elements::Paragraph::new(genpdf::style::StyledString::new(
-            format!("MBTI  ·  深度人格报告  ·  {page}"),
+            format!("MBTI  ·  深度人格报告  ·  {page:02}"),
             genpdf::style::Style::new()
                 .with_font_size(8)
                 .with_color(genpdf::style::Color::Rgb(114, 126, 132)),
@@ -4902,50 +5843,82 @@ fn build_pdf(lines: &[String]) -> Vec<u8> {
 
     for (index, line) in lines.iter().enumerate() {
         if line.is_empty() {
-            doc.push(genpdf::elements::Break::new(1));
+            doc.push(genpdf::elements::Break::new(0.7));
             continue;
         }
         if index == 0 {
             doc.push(genpdf::elements::Break::new(7));
+        }
+        let is_heading = is_report_heading(line);
+        let is_subheading = line.starts_with('【') && line.ends_with('】');
+        let is_bullet = line.starts_with("• ");
+        let is_note = [
+            "重要提醒：",
+            "阅读建议：",
+            "计分说明：",
+            "使用边界：",
+            "咨询前准备：",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix));
+        if is_heading {
+            doc.push(genpdf::elements::PageBreak::new());
         }
         let style = if index == 0 {
             genpdf::style::Style::new()
                 .bold()
                 .with_font_size(28)
                 .with_color(genpdf::style::Color::Rgb(31, 111, 102))
-        } else if is_report_heading(line) {
+        } else if is_heading {
             genpdf::style::Style::new()
                 .bold()
-                .with_font_size(15)
-                .with_color(genpdf::style::Color::Rgb(47, 143, 131))
+                .with_font_size(16)
+                .with_color(genpdf::style::Color::Rgb(36, 111, 102))
+        } else if is_subheading {
+            genpdf::style::Style::new()
+                .bold()
+                .with_font_size(12)
+                .with_color(genpdf::style::Color::Rgb(118, 87, 168))
         } else if index < 4 {
             genpdf::style::Style::new()
                 .bold()
                 .with_font_size(13)
-                .with_color(genpdf::style::Color::Rgb(122, 92, 255))
+                .with_color(genpdf::style::Color::Rgb(118, 87, 168))
+        } else if is_note {
+            genpdf::style::Style::new()
+                .with_font_size(10)
+                .with_line_spacing(1.2)
+                .with_color(genpdf::style::Color::Rgb(91, 74, 42))
         } else {
             genpdf::style::Style::new()
-                .with_font_size(11)
-                .with_line_spacing(1.18)
+                .with_font_size(10)
+                .with_line_spacing(1.2)
                 .with_color(genpdf::style::Color::Rgb(31, 38, 51))
         };
-        if is_report_heading(line) {
-            doc.push(genpdf::elements::Break::new(0.6));
+        if is_heading {
+            doc.push(genpdf::elements::Break::new(0.4));
         }
-        for fragment in pdf_safe_fragments(line, 30) {
-            let alignment = if index < 4 {
-                genpdf::Alignment::Center
-            } else {
-                genpdf::Alignment::Left
-            };
-            let paragraph =
-                genpdf::elements::Paragraph::new(genpdf::style::StyledString::new(fragment, style))
-                    .aligned(alignment);
+        let alignment = if index < 4 {
+            genpdf::Alignment::Center
+        } else {
+            genpdf::Alignment::Left
+        };
+        let text = line.strip_prefix("• ").unwrap_or(line);
+        let mut paragraph = genpdf::elements::Paragraph::default();
+        for fragment in pdf_safe_fragments(text, 42) {
+            paragraph.push_styled(fragment, style);
+        }
+        paragraph.set_alignment(alignment);
+        if is_bullet {
+            doc.push(genpdf::elements::BulletPoint::new(paragraph).with_bullet("•"));
+        } else {
             doc.push(paragraph);
         }
-        if index == 3 {
-            doc.push(genpdf::elements::PageBreak::new());
-        }
+        doc.push(genpdf::elements::Break::new(if is_heading {
+            0.8
+        } else {
+            0.35
+        }));
     }
 
     let mut bytes = Vec::new();
@@ -5032,6 +6005,50 @@ mod android_bridge {
 mod tests {
     use super::*;
 
+    struct FragmentedReader {
+        bytes: Vec<u8>,
+        offset: usize,
+        chunk_size: usize,
+    }
+
+    impl Read for FragmentedReader {
+        fn read(&mut self, target: &mut [u8]) -> std::io::Result<usize> {
+            if self.offset >= self.bytes.len() {
+                return Ok(0);
+            }
+            let length = self
+                .chunk_size
+                .min(target.len())
+                .min(self.bytes.len() - self.offset);
+            target[..length].copy_from_slice(&self.bytes[self.offset..self.offset + length]);
+            self.offset += length;
+            Ok(length)
+        }
+    }
+
+    #[test]
+    fn fragmented_120_answer_request_is_read_completely() {
+        let body = questions_for_count(120)
+            .into_iter()
+            .map(|question| format!("{}=0", question.id))
+            .collect::<Vec<_>>()
+            .join("&");
+        let request = format!(
+            "POST /report HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let mut reader = FragmentedReader {
+            bytes: request.into_bytes(),
+            offset: 0,
+            chunk_size: 37,
+        };
+        let received = read_http_request(&mut reader).expect("read fragmented request");
+        let received = String::from_utf8(received).expect("utf8 request");
+        let received_body = received.split_once("\r\n\r\n").expect("request body").1;
+        assert_eq!(parse_answers(received_body).len(), 120);
+    }
+
     #[test]
     fn all_personality_and_topic_pages_render() {
         for kind in PERSONALITY_KINDS {
@@ -5066,6 +6083,150 @@ mod tests {
     }
 
     #[test]
+    fn questionnaire_lengths_are_balanced_across_all_four_dimensions() {
+        for count in QUESTION_COUNT_OPTIONS {
+            let questions = questions_for_count(count);
+            assert_eq!(questions.len(), count);
+            let mut dimensions = [0_usize; 4];
+            for question in &questions {
+                dimensions[pair_index(question)] += 1;
+            }
+            assert_eq!(dimensions, [count / 4; 4]);
+        }
+    }
+
+    #[test]
+    fn questionnaire_levels_add_distinct_measurement_stages() {
+        let expected = [
+            (40, vec![(QuestionStage::Core, 40)]),
+            (
+                80,
+                vec![(QuestionStage::Core, 40), (QuestionStage::Context, 40)],
+            ),
+            (
+                120,
+                vec![
+                    (QuestionStage::Core, 40),
+                    (QuestionStage::Context, 40),
+                    (QuestionStage::Contrast, 40),
+                ],
+            ),
+            (
+                200,
+                vec![
+                    (QuestionStage::Core, 40),
+                    (QuestionStage::Context, 40),
+                    (QuestionStage::Contrast, 40),
+                    (QuestionStage::Calibration, 80),
+                ],
+            ),
+        ];
+
+        for (count, stages) in expected {
+            let questions = staged_questions_for_count(count);
+            for (stage, expected_count) in stages {
+                assert_eq!(
+                    questions.iter().filter(|item| item.stage == stage).count(),
+                    expected_count
+                );
+            }
+        }
+
+        let core_ids = questions_for_count(40)
+            .into_iter()
+            .map(|question| question.id)
+            .collect::<Vec<_>>();
+        assert!(core_ids.contains(&"q065".to_string()));
+        assert!(!core_ids.contains(&"q004".to_string()));
+        assert!(questions_for_count(80)
+            .iter()
+            .any(|question| question.id == "q004"));
+
+        let calibration = staged_questions_for_count(200)
+            .into_iter()
+            .filter(|item| item.stage == QuestionStage::Calibration)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            calibration
+                .iter()
+                .filter(|item| matches!(item.question.left, 'I' | 'N' | 'F' | 'P'))
+                .count(),
+            40
+        );
+        let reversed = calibration
+            .iter()
+            .find(|item| matches!(item.question.left, 'I' | 'N' | 'F' | 'P'))
+            .expect("reversed calibration item");
+        assert_eq!(submitted_scale_value(&reversed.question, -3), 3);
+    }
+
+    #[test]
+    fn questionnaire_query_uses_supported_lengths_and_safe_default() {
+        assert_eq!(question_count_from_query("questions=40"), 40);
+        assert_eq!(question_count_from_query("foo=1&questions=200"), 200);
+        assert_eq!(
+            question_count_from_query("questions=93"),
+            DEFAULT_QUESTION_COUNT
+        );
+        assert_eq!(question_count_from_query(""), DEFAULT_QUESTION_COUNT);
+    }
+
+    #[test]
+    fn selected_questionnaire_renders_only_its_questions() {
+        let page = render_test_page(40);
+        assert_eq!(
+            page.matches("<fieldset class=\"question assessment-question")
+                .count(),
+            40
+        );
+        assert!(page.contains("data-question-count=\"40\""));
+        assert!(page.contains("id=\"next-question\""));
+        assert!(page.contains("#q=${current + 1}"));
+
+        let home = render_home_page();
+        assert!(home.contains("href=\"/test?questions=40\""));
+        assert!(!home.contains("<fieldset"));
+    }
+
+    #[test]
+    fn scale_has_seven_points_a_midpoint_and_both_answer_statements() {
+        let question = questions_for_count(40).remove(0);
+        let scale = render_scale(&question);
+        assert_eq!(scale.matches("type=\"radio\"").count(), 7);
+        for value in -3..=3 {
+            assert!(scale.contains(&format!("value=\"{value}\"")));
+        }
+        assert!(scale.contains("两者相近"));
+
+        let page = render_test_page(40);
+        assert!(page.contains("<span>A</span>"));
+        assert!(page.contains("<span>B</span>"));
+        assert!(page.contains("A / B 只表示两段描述的位置"));
+        assert!(page.contains("中间项表示"));
+    }
+
+    #[test]
+    fn scoring_ignores_questions_that_were_not_presented() {
+        let first = all_questions().remove(0);
+        let mut answers = HashMap::new();
+        answers.insert(first.id, -3);
+        let result = score(&answers);
+        assert_eq!(result.dimensions[0].left_score, 3.0);
+        assert_eq!(result.dimensions[0].right_score, 0.0);
+        assert_eq!(result.dimensions[0].percent, 100);
+        assert_eq!(result.dimensions[1].left_score, 0.0);
+        assert_eq!(result.dimensions[1].right_score, 0.0);
+    }
+
+    #[test]
+    fn submitted_scale_values_are_clamped_to_the_seven_point_range() {
+        let answers = parse_answers("q001=-99&q002=99&q003=0");
+        assert_eq!(answers.get("q001"), Some(&-3));
+        assert_eq!(answers.get("q002"), Some(&3));
+        assert_eq!(answers.get("q003"), Some(&0));
+    }
+
+    #[test]
     fn exported_report_contains_all_consulting_domains() {
         let result = score(&HashMap::new());
         let text = report_lines(&result).join("\n");
@@ -5081,6 +6242,24 @@ mod tests {
             assert!(
                 text.contains(expected),
                 "missing export section: {expected}"
+            );
+        }
+        for kind in PERSONALITY_KINDS {
+            assert!(
+                text.contains(&format!("{} × {}", result.kind, kind)),
+                "missing relationship analysis for {kind}"
+            );
+        }
+        for expected in [
+            "主导功能",
+            "岗位筛选清单",
+            "第 61-90 天",
+            "自我访谈与咨询准备",
+            "方法与使用边界",
+        ] {
+            assert!(
+                text.contains(expected),
+                "missing complete report item: {expected}"
             );
         }
     }
@@ -5116,6 +6295,89 @@ mod tests {
         stream.read_to_string(&mut response).expect("read health");
         assert!(response.contains("200 OK"));
         assert!(response.ends_with("ok"));
+    }
+
+    #[test]
+    fn android_and_web_receive_independent_view_trees() {
+        let data_root = std::env::temp_dir().join("mbti-dual-view-test");
+        let port = start_embedded_server(data_root).expect("start embedded server");
+        let request = |user_agent: &str| {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect app");
+            stream
+                .write_all(
+                    format!(
+                        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: {user_agent}\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .expect("request page");
+            let mut response = String::new();
+            stream.read_to_string(&mut response).expect("read page");
+            response
+        };
+
+        let app = request("Android WebView MBTIApp/1.0");
+        let web = request("Desktop Browser");
+        assert!(app.contains("/assets/app-native.css"));
+        assert!(app.contains("class=\"native-window\""));
+        assert!(!app.contains("class=\"topbar\""));
+        assert!(web.contains("/assets/app.css"));
+        assert!(web.contains("class=\"topbar\""));
+        assert!(!web.contains("/assets/app-native.css"));
+    }
+
+    #[test]
+    fn native_routes_use_fixed_windows_and_screen_pagers() {
+        for page in [
+            app_ui::render_types_page(),
+            app_ui::render_type_page("INTP", None),
+            app_ui::render_type_page("INTP", Some("career")),
+            app_ui::render_compatibility_landing(),
+            app_ui::render_compatibility_page("INTP", "ENTJ"),
+            app_ui::render_services_page(None),
+            app_ui::render_services_page(Some("growth")),
+            app_ui::render_theory_page(),
+        ] {
+            assert!(page.contains("class=\"native-deck\""));
+            assert!(page.contains("class=\"native-window\""));
+            assert!(page.contains("data-native-page"));
+            assert!(!page.contains("class=\"topbar\""));
+        }
+
+        let assessment = app_ui::render_test_page(40);
+        assert!(assessment.contains("class=\"native-assessment\""));
+        assert_eq!(assessment.matches("class=\"native-question").count(), 40);
+        assert!(assessment.contains("const answeredQuestions = new Set"));
+        assert!(assessment.contains("if (!wasAnswered && selectedIndex < questions.length - 1)"));
+        assert!(app_ui::render_home_page().contains("questions=200&restart=1"));
+
+        let result = score(&HashMap::new());
+        let report = app_ui::render_report_page(&HashMap::new(), &result, Some("intp-test0001"));
+        assert!(report.contains("data-native-back"));
+        assert_eq!(report.matches("class=\"native-metric-link\"").count(), 4);
+        assert!(report.contains("查看测评记录"));
+        assert!(report.contains("data-native-focus=\"dimension-ei\""));
+        assert!(assessment.contains("sessionStorage.setItem('mbti-pending-assessment', key)"));
+        assert!(!assessment
+            .contains("form.addEventListener('submit', () => localStorage.removeItem(key))"));
+    }
+
+    #[test]
+    fn every_personality_has_an_original_avatar_asset() {
+        for kind in PERSONALITY_KINDS {
+            let bytes = personality_avatar_asset(kind).expect("avatar asset");
+            assert!(
+                bytes.len() > 10_000,
+                "{kind} avatar should contain image data"
+            );
+            let page = app_ui::render_type_page(kind, None);
+            assert!(page.contains(&format!(
+                "/assets/personality-avatars/{}.webp",
+                kind.to_ascii_lowercase()
+            )));
+            assert!(page.contains("原创人格化身"));
+        }
+        assert!(personality_avatar_asset("unknown").is_none());
     }
 }
 
@@ -5525,7 +6787,7 @@ legend em { color: var(--muted); font-style: normal; }
 .type-list { grid-template-columns: repeat(4, 1fr); }
 .type-list span { display: grid; gap: 4px; color: var(--muted); }
 .type-list .active { border-color: var(--teal); background: #e4f3f1; color: var(--ink); }
-@media (max-width: 880px) {
+@media (max-width: 800px) {
   main { padding: 16px 14px 54px; }
   .topbar { margin: 10px 12px 0; border-radius: 18px; align-items: flex-start; }
   .topbar, .topbar nav { flex-direction: column; }
@@ -5652,8 +6914,40 @@ button, .hero-actions a, .export-row a {
 .suite-strip { gap: 12px; }
 .suite-strip article { padding: 20px; }
 .suite-strip h2 { font-size: 1.25rem; }
+.length-picker { margin: 18px 0 24px; }
+.compact-head { padding: 22px 24px; }
+.compact-head p:last-child { margin-bottom: 0; }
+.length-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.length-option {
+  position: relative;
+  min-width: 0;
+  min-height: 150px;
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: rgba(255,255,255,.9);
+  box-shadow: 0 10px 28px rgba(31,38,51,.055);
+}
+.length-option > span { color: var(--teal-dark); font-size: 2.2rem; font-weight: 950; line-height: 1; }
+.length-option > strong { margin-top: 8px; font-size: 1rem; }
+.length-option > b { margin-top: 3px; color: var(--muted); font-size: .78rem; }
+.length-option > small { margin-top: auto; padding-top: 12px; padding-right: 44px; color: var(--muted); line-height: 1.45; }
+.length-option > i { position: absolute; top: 12px; right: 12px; padding: 4px 7px; border-radius: 999px; color: var(--teal-dark); background: #e4f3f1; font-size: 10px; font-style: normal; font-weight: 900; }
+.length-option.active { border-color: var(--teal); background: linear-gradient(145deg, #e7f4f1, #fff); box-shadow: inset 0 0 0 2px rgba(47,143,131,.14), 0 12px 28px rgba(47,143,131,.1); }
+.length-option.active:after { content: "已选择"; position: absolute; right: 12px; bottom: 10px; color: var(--teal-dark); font-size: 10px; font-weight: 900; }
 .test-form { gap: 10px; }
 .form-head { padding: 22px 24px; }
+.scale-guide { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 14px; margin-top: 14px; padding: 13px 15px; border-radius: 12px; background: #f3efe5; }
+.scale-guide b { color: var(--ink); font-size: 13px; }
+.scale-guide span { color: var(--muted); font-size: 13px; line-height: 1.55; }
 .question {
   padding: 18px 20px;
   border-left-width: 4px;
@@ -5671,11 +6965,10 @@ legend b { font-size: 1rem; }
 legend em { font-size: 13px; white-space: nowrap; }
 .choice-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 220px minmax(0, 1fr);
-  gap: 16px;
-  align-items: center;
+  gap: 12px;
   margin-top: 14px;
 }
+.answer-poles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .choice-text {
   min-height: 54px;
   margin: 0;
@@ -5688,56 +6981,72 @@ legend em { font-size: 13px; white-space: nowrap; }
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.scale-wrap { min-width: 0; }
+.choice-text > span { display: block; margin-bottom: 6px; color: var(--analyst); font-size: 10px; font-weight: 950; letter-spacing: .08em; }
+.choice-text.right-pole > span { color: var(--teal-dark); }
+.choice-text > p { margin: 0; color: #46505e; font-size: inherit; line-height: inherit; }
+.scale-wrap { width: min(100%, 580px); min-width: 0; margin: 0 auto; }
 .scale {
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
   align-items: center;
   justify-items: center;
 }
 .scale label.dot-option {
-  min-height: auto;
-  width: 31px;
-  height: 31px;
-  padding: 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 66px;
+  height: auto;
+  padding: 5px 1px;
+  display: grid;
+  grid-template-rows: 36px auto;
+  place-items: center;
+  gap: 2px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+}
+.scale label.dot-option span {
+  width: 25px;
+  height: 25px;
   display: grid;
   place-items: center;
+  overflow: visible;
   border: 2px solid #bdb4a6;
   border-radius: 50%;
   background: white;
-  box-shadow: none;
-}
-.scale label.dot-option.strong {
-  width: 41px;
-  height: 41px;
-}
-.scale label.dot-option.left { border-color: var(--analyst); }
-.scale label.dot-option.right { border-color: var(--teal); }
-.scale label.dot-option span {
+  color: transparent;
   font-size: 0;
-  width: 0;
-  height: 0;
-  overflow: hidden;
 }
+.scale label.dot-option.strong span { width: 35px; height: 35px; }
+.scale label.dot-option.medium span { width: 30px; height: 30px; }
+.scale label.dot-option.left span { border-color: var(--analyst); }
+.scale label.dot-option.right span { border-color: var(--teal); }
+.scale label.dot-option.neutral span { width: 22px; height: 22px; border-color: #9c968c; }
 .scale label.dot-option small {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0,0,0,0);
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.15;
+  text-align: center;
 }
 .scale label.dot-option:has(input:checked) {
-  outline: 3px solid rgba(47,143,131,.18);
-  border-color: var(--teal);
-  background: radial-gradient(circle, var(--teal) 0 45%, #fff 47%);
+  outline: 0;
+  background: rgba(47,143,131,.09);
 }
+.scale label.dot-option:has(input:checked) span { border-color: var(--teal-dark); background: radial-gradient(circle, var(--teal) 0 43%, #fff 46%); box-shadow: 0 0 0 3px rgba(47,143,131,.14); }
+.scale label.dot-option:has(input:checked) small { color: var(--ink); font-weight: 850; }
 .scale-caption {
   display: flex;
-  justify-content: center;
-  gap: 76px;
-  margin-top: 8px;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 5px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 10px;
 }
 .submit-row {
   padding: 12px 14px;
@@ -6346,6 +7655,7 @@ body { min-width: 320px; overflow-x: hidden; }
     align-items: center;
     font-size: 11px;
   }
+  .topbar nav .nav-cta { display: none; }
   main { padding: 12px 10px 44px; }
   .hero-copy { padding: 26px 20px; }
   .hero-copy h1 { font-size: clamp(2.25rem, 10.5vw, 2.9rem); }
@@ -6353,5 +7663,679 @@ body { min-width: 320px; overflow-x: hidden; }
   .hero-panel strong { font-size: 3.7rem; }
   .chip-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .chip-grid b { min-width: 0; padding: 10px; font-size: 12px; }
+  .length-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .length-option { min-height: 138px; padding: 13px; }
+  .length-option > span { font-size: 1.85rem; }
+  .length-option > small { padding-right: 0; font-size: 11px; }
+  .scale-guide { grid-template-columns: 1fr; }
+  .question { padding: 14px 12px; }
+  legend { grid-template-columns: 38px minmax(0, 1fr); align-items: start; }
+  legend span { width: 31px; height: 31px; }
+  legend em { grid-column: 2; white-space: normal; }
+  .answer-poles { gap: 6px; }
+  .choice-text { min-width: 0; min-height: 62px; padding: 9px 10px; font-size: 12.5px; }
+  .scale { gap: 1px; }
+  .scale label.dot-option { min-height: 62px; padding-inline: 0; }
+  .scale label.dot-option small { max-width: 42px; font-size: 8.5px; }
+  .scale label.dot-option.strong span { width: 32px; height: 32px; }
+  .scale label.dot-option.medium span { width: 28px; height: 28px; }
+  .submit-row { position: static; bottom: auto; }
+}
+
+/* Staged assessment: landing and questionnaire are separate experiences. */
+.home-main { padding-top: 18px; }
+.compact-hero { min-height: 470px; }
+.compact-hero h1 { font-size: clamp(2.45rem, 4.35vw, 4.15rem); line-height: .98; }
+.methodology-panel { justify-content: center; }
+.methodology-panel > span { color: var(--teal-dark); font-size: 11px; font-weight: 950; letter-spacing: .12em; }
+.methodology-panel > strong { margin-top: 10px; }
+.methodology-panel > p { color: var(--muted); font-weight: 750; line-height: 1.65; }
+.focused-picker {
+  margin: 22px 0 14px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: rgba(255,255,255,.78);
+  box-shadow: 0 20px 60px rgba(31,38,51,.07);
+}
+.focused-picker .compact-head { padding: 0 0 12px; border: 0; background: transparent; box-shadow: none; }
+.focused-picker .length-option { transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease; }
+.focused-picker .length-option:hover { transform: translateY(-3px); border-color: rgba(47,143,131,.5); }
+.stage-explainer {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.stage-explainer article {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255,255,255,.72);
+}
+.stage-explainer article > span { color: rgba(47,143,131,.42); font-size: 1.35rem; font-weight: 950; }
+.stage-explainer b { display: block; margin-bottom: 6px; font-size: .92rem; }
+.stage-explainer p { margin: 0; color: var(--muted); font-size: .78rem; line-height: 1.55; }
+
+.assessment-main { max-width: 960px; min-height: calc(100svh - 94px); padding: 18px 18px 34px; }
+.assessment-shell {
+  min-height: calc(100svh - 128px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: rgba(255,255,255,.94);
+  box-shadow: 0 28px 90px rgba(31,38,51,.12);
+}
+.assessment-header {
+  min-height: 66px;
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) auto minmax(120px, 1fr);
+  align-items: center;
+  gap: 14px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.assessment-exit { color: var(--muted); font-size: 13px; font-weight: 850; }
+.assessment-heading { display: grid; justify-items: center; line-height: 1.2; }
+.assessment-heading > span { color: var(--teal-dark); font-size: 10px; font-weight: 950; letter-spacing: .09em; text-transform: uppercase; }
+.assessment-heading > b { margin-top: 3px; font-size: 15px; }
+.assessment-counter { justify-self: end; color: var(--muted); font-size: 13px; }
+.assessment-counter b { color: var(--ink); font-size: 22px; }
+.assessment-progress { height: 4px; overflow: hidden; background: #edf0ee; }
+.assessment-progress > span { display: block; width: 0; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--teal), var(--violet)); transition: width .28s ease; }
+.stage-rail { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 13px 18px 8px; }
+.stage-step {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1px 8px;
+  align-items: center;
+  padding: 7px 10px;
+  border-bottom: 2px solid #e3e7e4;
+  color: #98a09d;
+}
+.stage-step > span { grid-row: 1 / 3; font-size: 11px; font-weight: 950; }
+.stage-step > b { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.stage-step > small { font-size: 9px; }
+.stage-step.active { border-color: var(--teal); color: var(--teal-dark); background: linear-gradient(180deg, transparent, rgba(47,143,131,.06)); }
+.stage-step.done { border-color: rgba(47,143,131,.4); color: #67928b; }
+.stage-context { padding: 5px 22px 8px; color: var(--muted); font-size: 12px; text-align: center; }
+.assessment-form { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.assessment-question.question {
+  flex: 1;
+  display: none;
+  width: auto;
+  min-width: 0;
+  margin: 0 18px;
+  padding: clamp(18px, 3.4vw, 34px);
+  border: 0;
+  border-radius: 18px;
+  background: #fbfcfa;
+  box-shadow: inset 0 0 0 1px rgba(31,38,51,.08);
+}
+.assessment-question.question.active { display: block; animation: assessment-in .24s ease both; }
+@keyframes assessment-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
+.assessment-question legend {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 12px;
+  align-items: center;
+  padding: 0;
+}
+.assessment-question legend > span {
+  grid-row: 1 / 3;
+  width: auto;
+  height: auto;
+  padding: 7px 9px;
+  border-radius: 999px;
+  color: var(--teal-dark);
+  background: #e5f3f0;
+  font-size: 10px;
+}
+.assessment-question legend > em { grid-column: 2; color: var(--muted); font-size: 11px; font-style: normal; white-space: normal; }
+.assessment-question legend > b { grid-column: 2; font-size: clamp(1.15rem, 2.4vw, 1.55rem); line-height: 1.25; }
+.assessment-question .choice-grid { gap: 18px; margin-top: 22px; }
+.assessment-question .answer-poles { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 12px; align-items: stretch; }
+.assessment-question .choice-text {
+  min-height: 112px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 18px;
+  border-color: rgba(31,38,51,.12);
+  background: #fff;
+  font-size: 14px;
+}
+.assessment-question .choice-text > span {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  border-radius: 10px;
+  color: #fff;
+  background: var(--analyst);
+  font-size: 13px;
+}
+.assessment-question .right-pole > span { color: #fff; background: var(--teal); }
+.assessment-question .choice-text p { color: #343c48; font-size: 14px; font-weight: 720; line-height: 1.62; }
+.choice-divider { display: grid; place-items: center; color: #9aa29f; }
+.choice-divider span { font-size: 10px; font-weight: 900; letter-spacing: .06em; writing-mode: vertical-rl; }
+.assessment-question .scale-wrap { width: min(100%, 620px); }
+.assessment-question .scale-caption { display: grid; grid-template-columns: 1fr 1fr 1fr; margin-top: 3px; color: var(--muted); font-size: 9px; }
+.assessment-question .scale-caption span:nth-child(2) { text-align: center; }
+.assessment-question .scale-caption span:last-child { text-align: right; }
+.assessment-help { display: flex; justify-content: center; gap: 8px; padding: 10px 18px 0; color: var(--muted); font-size: 10px; text-align: center; }
+.assessment-help b { color: #626c78; }
+.assessment-actions {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) 150px;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 18px 16px;
+}
+.assessment-actions button { min-height: 44px; border-radius: 12px; font-size: 13px; font-weight: 900; cursor: pointer; }
+.assessment-actions button:disabled { opacity: .38; cursor: not-allowed; }
+.secondary-action { border: 1px solid var(--line); color: var(--ink); background: #fff; }
+.assessment-actions > p { margin: 0; color: var(--muted); font-size: 11px; text-align: center; }
+.assessment-actions #submit-assessment { grid-column: 3; }
+
+/* Native-app presentation: the Android shell identifies itself through its
+   user agent, while the assessment flow uses the same immersive paging model
+   in browsers for responsive QA. */
+.app-only, .app-topbar, .app-tabbar { display: none; }
+html.native-app body {
+  --android-bottom-inset: 0px;
+  --app-line: #d8e2df;
+  --app-surface: #ffffff;
+  --app-shadow: 0 8px 22px rgba(28,68,63,.09);
+  background: #f7f8f6;
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+html.native-app,
+html.native-app body { width: 100%; height: 100%; overflow: hidden; }
+html.native-app .topbar { display: none; }
+html.native-app .app-only { display: block; }
+html.native-app .app-topbar {
+  position: sticky;
+  z-index: 40;
+  top: 0;
+  height: 62px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 18px;
+  background: rgba(247,248,246,.96);
+  box-shadow: 0 1px 0 var(--app-line);
+  backdrop-filter: blur(18px);
+}
+.app-brand { display: flex; align-items: center; gap: 10px; }
+.app-brand img { width: 36px; height: 36px; }
+.app-brand span { display: grid; line-height: 1.05; }
+.app-brand b { font-size: 17px; letter-spacing: -.02em; }
+.app-brand small { margin-top: 4px; color: #7c8582; font-size: 9px; font-weight: 750; letter-spacing: .08em; }
+.app-info {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #d2e2de;
+  border-radius: 10px;
+  color: var(--teal-dark);
+  background: #e5efec;
+  font-family: Georgia, serif;
+  font-size: 17px;
+  font-weight: 800;
+}
+html.native-app main:not(.assessment-main) {
+  height: calc(100svh - 62px - 68px - var(--android-bottom-inset));
+  min-height: 0;
+  padding-top: 8px;
+  padding-bottom: 10px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+  animation: app-screen-in .22s cubic-bezier(.2,.75,.25,1) both;
+}
+html.native-app main:not(.assessment-main)::-webkit-scrollbar,
+html.native-app .app-screen::-webkit-scrollbar { display: none; }
+html.native-app .app-paged-main {
+  display: grid;
+  grid-template-rows: 46px minmax(0, 1fr);
+  padding-right: 0;
+  padding-left: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+html.native-app .app-paged-main.has-route-tabs { grid-template-rows: 44px 46px minmax(0, 1fr); }
+html.native-app .app-paged-main > .topic-nav,
+html.native-app .app-paged-main > .service-tabs {
+  position: static;
+  min-width: 0;
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  margin: 0;
+  padding: 4px 10px;
+  overflow-x: auto;
+  border: 0;
+  border-bottom: 1px solid var(--app-line);
+  border-radius: 0;
+  background: #f3f6f4;
+  box-shadow: none;
+  scrollbar-width: none;
+}
+html.native-app .app-paged-main > .topic-nav a,
+html.native-app .app-paged-main > .service-tabs a {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 11px;
+}
+.app-local-tabs {
+  min-width: 0;
+  display: flex;
+  gap: 22px;
+  align-items: end;
+  padding: 0 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--app-line);
+  scrollbar-width: none;
+}
+.app-local-tabs::-webkit-scrollbar { display: none; }
+.app-local-tabs button {
+  position: relative;
+  min-width: max-content;
+  min-height: 45px;
+  padding: 0 1px 11px;
+  border: 0;
+  border-radius: 0;
+  color: #7b8582;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+  font-weight: 800;
+}
+.app-local-tabs button.active { color: var(--teal-dark); }
+.app-local-tabs button.active:after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--teal), #4aa99e);
+}
+html.native-app .app-screen-deck {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--app-surface);
+  box-shadow: inset 0 1px 0 var(--app-line);
+}
+html.native-app .app-screen {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding: 0 16px 14px;
+  background: var(--app-surface);
+  scrollbar-width: none;
+}
+html.native-app .app-screen:not(.active) { display: none !important; }
+html.native-app .app-screen.page-forward { animation: app-subpage-forward .22s cubic-bezier(.2,.75,.25,1) both; }
+html.native-app .app-screen.page-back { animation: app-subpage-back .22s cubic-bezier(.2,.75,.25,1) both; }
+@keyframes app-subpage-forward {
+  from { opacity: 0; transform: translateX(26px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes app-subpage-back {
+  from { opacity: 0; transform: translateX(-26px); }
+  to { opacity: 1; transform: none; }
+}
+html.native-app .app-screen > * { max-width: none; margin: 0; }
+html.native-app .app-screen :is(
+  .editorial-hero, .pair-hero, .services-hero, .type-hero, .pair-report-hero,
+  .report-hero, .report-shell, .report-content, .card, .type-card, .story-card,
+  .pair-summary, .pair-metrics, .scenario-section, .repair-card, .pair-strip,
+  .service-detail, .theory-grid article, .np-explainer, .content-intro,
+  .pair-builder, .service-banner
+) {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+html.native-app .app-screen > :is(
+  .editorial-hero, .pair-hero, .services-hero, .type-hero, .pair-report-hero,
+  .report-hero, .card, .story-card, .pair-summary, .pair-metrics,
+  .scenario-section, .repair-card, .pair-strip, .service-detail,
+  .np-explainer, .pair-builder, .service-banner
+) { min-height: 100%; padding: 22px 4px; background: transparent; }
+html.native-app .app-screen .type-catalog,
+html.native-app .app-screen .featured-pairs,
+html.native-app .app-screen .domain-links,
+html.native-app .app-screen .scenario-grid {
+  display: block;
+  margin: 0;
+}
+html.native-app .app-screen :is(.type-tile, .featured-pairs a, .domain-links a, .scenario-grid article) {
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 13px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--app-line);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+html.native-app .app-screen .type-tile { grid-template-columns: 82px minmax(0, 1fr); }
+html.native-app .app-screen .type-tile .atlas-portrait { min-height: 96px; border-radius: 10px; }
+html.native-app .app-screen .domain-links a { display: grid; min-height: 108px; }
+html.native-app .app-screen .scenario-grid article { color: var(--ink); }
+html.native-app .app-screen .scenario-grid :is(h3, p) { color: inherit; }
+html.native-app .app-screen .scenario-grid strong { color: var(--teal-dark); font-size: 2rem; }
+html.native-app .app-screen .report-grid,
+html.native-app .app-screen .story-grid,
+html.native-app .app-screen .topic-sections { display: contents; }
+html.native-app .app-tabbar {
+  position: fixed;
+  z-index: 50;
+  left: 0;
+  right: 0;
+  bottom: var(--android-bottom-inset);
+  height: calc(68px + env(safe-area-inset-bottom));
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--app-line);
+  background: rgba(255,255,255,.97);
+  backdrop-filter: blur(22px);
+}
+.app-tabbar a {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: 30px auto;
+  place-items: center;
+  padding: 4px 2px 2px;
+  color: #7c8582;
+  line-height: 1;
+}
+.app-tabbar a:hover { box-shadow: none; }
+.app-tabbar i { width: 25px; height: 25px; display: grid; place-items: center; font-style: normal; }
+.app-tabbar svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.app-tabbar span { font-size: 10px; font-weight: 850; }
+.app-tabbar a.active { color: var(--teal-dark); }
+.app-tabbar a.active:before { content: ""; position: absolute; top: -6px; width: 24px; height: 3px; border-radius: 0 0 3px 3px; background: var(--teal); }
+html.native-app button,
+html.native-app .hero-actions a,
+html.native-app .export-row a { border-radius: 11px; }
+
+html.assessment-mode,
+html.assessment-mode body { height: 100%; overflow: hidden; }
+html.assessment-mode .topbar,
+html.assessment-mode .app-topbar,
+html.assessment-mode .app-tabbar { display: none; }
+html.assessment-mode .assessment-main {
+  width: 100%;
+  max-width: none;
+  height: 100svh;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+html.assessment-mode .assessment-shell {
+  width: min(100%, 1000px);
+  height: 100svh;
+  min-height: 0;
+  margin: 0 auto;
+  border-block: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+html.assessment-mode .assessment-header { border-bottom: 0; }
+html.assessment-mode .assessment-question.question { background: transparent; box-shadow: none; }
+html.assessment-mode .assessment-question .choice-text { border: 0; background: #f0f3f1; }
+html.assessment-mode .assessment-question.question { min-height: 0; overflow-y: auto; }
+.assessment-question.question.page-forward {
+  animation: page-forward .26s cubic-bezier(.2,.75,.25,1) both;
+}
+.assessment-question.question.page-back {
+  animation: page-back .26s cubic-bezier(.2,.75,.25,1) both;
+}
+@keyframes page-forward {
+  from { opacity: 0; transform: translateX(34px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes page-back {
+  from { opacity: 0; transform: translateX(-34px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+html:not(.native-app).app-navigating body {
+  opacity: .12;
+  transform: translateX(-12px);
+  transition: opacity .15s ease, transform .15s ease;
+}
+html.native-app.app-navigating main {
+  opacity: 0;
+  transform: translateX(-24px);
+  transition: opacity .15s ease, transform .15s ease;
+}
+@keyframes app-screen-in {
+  from { opacity: 0; transform: translateX(22px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .assessment-question.question.page-forward,
+  .assessment-question.question.page-back,
+  html.native-app .app-screen.page-forward,
+  html.native-app .app-screen.page-back { animation: none; }
+}
+
+@media (max-width: 800px) {
+  .compact-hero { min-height: auto; }
+  .compact-hero .hero-copy { padding: 23px 20px; }
+  .compact-hero .hero-copy h1 { margin-bottom: 13px; font-size: clamp(2rem, 9vw, 2.55rem); line-height: 1.02; }
+  .compact-hero .hero-copy > p:not(.eyebrow) { margin-bottom: 14px; font-size: 13px; line-height: 1.55; }
+  .compact-hero .methodology-panel { display: none; }
+  .compact-hero .hero-actions { margin-top: 0; }
+  .focused-picker { padding: 15px; }
+  .stage-explainer { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .assessment-main { min-height: calc(100svh - 80px); padding: 10px 8px 18px; }
+  .assessment-shell { min-height: calc(100svh - 94px); border-radius: 18px; }
+  .assessment-header { min-height: 56px; grid-template-columns: 74px 1fr 58px; padding: 9px 12px; }
+  .assessment-exit span { display: none; }
+  .assessment-heading > b { font-size: 13px; }
+  .assessment-counter b { font-size: 18px; }
+  .stage-rail { padding: 8px 8px 5px; }
+  .stage-step { display: block; padding: 6px 4px; text-align: center; }
+  .stage-step > span { display: none; }
+  .stage-step > b { display: block; font-size: 9px; }
+  .stage-step > small { display: none; }
+  .stage-context { padding: 4px 14px 7px; font-size: 10px; }
+  .assessment-question.question { margin: 0 8px; padding: 15px 13px; }
+  .assessment-question legend { grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; }
+  .assessment-question legend > b { font-size: 1.08rem; }
+  .assessment-question .choice-grid { gap: 10px; margin-top: 13px; }
+  .assessment-question .answer-poles { grid-template-columns: 1fr; gap: 7px; }
+  .assessment-question .choice-text { min-height: 65px; padding: 10px 11px; gap: 9px; font-size: 12px; }
+  .assessment-question .choice-text > span { width: 27px; height: 27px; border-radius: 8px; font-size: 11px; }
+  .assessment-question .choice-text p { font-size: 12px; line-height: 1.45; }
+  .choice-divider { height: 15px; }
+  .choice-divider span { writing-mode: horizontal-tb; font-size: 8px; }
+  .assessment-question .scale label.dot-option { min-height: 52px; grid-template-rows: 31px auto; }
+  .assessment-question .scale label.dot-option small { font-size: 7.5px; }
+  .assessment-help { display: none; }
+  .assessment-actions { grid-template-columns: 88px minmax(0, 1fr) 108px; gap: 7px; padding: 9px 8px 11px; }
+  .assessment-actions button { min-height: 40px; padding: 8px 9px; font-size: 11px; }
+  .assessment-actions > p { overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+  html.assessment-mode .assessment-shell { width: 100%; border: 0; border-radius: 0; }
+  html.native-app.home-mode,
+  html.native-app.home-mode body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  html.native-app.home-mode .home-main {
+    height: calc(100svh - 62px - 68px - var(--android-bottom-inset));
+    min-height: 0;
+    display: grid;
+    grid-template-rows: 170px minmax(0, 1fr);
+    gap: 13px;
+    padding: 8px 14px;
+    overflow: hidden;
+  }
+  html.native-app .compact-hero { display: none; }
+  html.native-app .app-home-intro {
+    position: relative;
+    min-height: 0;
+    padding: 18px 20px 16px;
+    overflow: hidden;
+    border: 1px solid #cfe2de;
+    border-radius: 18px;
+    background:
+      linear-gradient(135deg, rgba(47,143,131,.17), transparent 53%),
+      linear-gradient(315deg, rgba(122,92,255,.11), transparent 47%),
+      #fff;
+    box-shadow: 0 5px 16px rgba(28,68,63,.075);
+  }
+  html.native-app .app-home-intro:after {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 74px;
+    height: 5px;
+    background: linear-gradient(90deg, var(--teal), var(--violet));
+  }
+  html.native-app .app-home-intro > p {
+    margin: 0 0 8px;
+    color: var(--teal-dark);
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: .12em;
+  }
+  html.native-app .app-home-intro h1 {
+    max-width: 330px;
+    margin: 0;
+    font-size: clamp(1.65rem, 7vw, 2rem);
+    line-height: 1.06;
+    letter-spacing: -.045em;
+  }
+  html.native-app .app-home-intro > div { display: flex; gap: 6px; margin-top: 13px; }
+  html.native-app .app-home-intro span {
+    padding: 5px 7px;
+    border: 1px solid rgba(31,111,102,.16);
+    border-radius: 7px;
+    color: #42635f;
+    background: rgba(255,255,255,.7);
+    font-size: 10px;
+    font-weight: 800;
+  }
+  html.native-app .focused-picker {
+    min-height: 0;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  html.native-app .focused-picker .compact-head { padding: 0 2px 7px; }
+  html.native-app .focused-picker .compact-head .eyebrow { display: none; }
+  html.native-app .focused-picker .compact-head h2 { margin-bottom: 3px; font-size: 1.28rem; letter-spacing: -.025em; }
+  html.native-app .focused-picker .compact-head > p:last-child {
+    overflow: hidden;
+    margin: 0;
+    font-size: 10.5px;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  html.native-app .focused-picker .length-options {
+    min-height: 0;
+    display: grid;
+    grid-template-rows: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+  html.native-app .focused-picker .length-option {
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 48px minmax(0, 1fr) auto;
+    grid-template-rows: 1fr 1fr;
+    gap: 0 10px;
+    align-items: center;
+    padding: 8px 12px;
+    border: 1px solid var(--app-line);
+    border-radius: 12px;
+    background: var(--app-surface);
+    box-shadow: none;
+  }
+  html.native-app .focused-picker .length-option:nth-child(2) { background: #edf8f5; border-color: #c8e0da; }
+  html.native-app .focused-picker .length-option:nth-child(3) { background: #f4f1fb; border-color: #ded6ef; }
+  html.native-app .focused-picker .length-option:nth-child(4) { background: #fff8e9; border-color: #ecdfc1; }
+  html.native-app .focused-picker .length-option > span { grid-row: 1 / 3; font-size: 1.65rem; }
+  html.native-app .focused-picker .length-option > strong { align-self: end; margin: 0; font-size: .9rem; }
+  html.native-app .focused-picker .length-option > b { align-self: start; margin: 2px 0 0; font-size: .68rem; }
+  html.native-app .focused-picker .length-option > small { display: none; }
+  html.native-app .focused-picker .length-option > i {
+    position: static;
+    grid-column: 3;
+    grid-row: 1;
+    align-self: end;
+    padding: 3px 5px;
+    border-radius: 5px;
+    font-size: 8px;
+  }
+  html.native-app .focused-picker .length-option.active { box-shadow: none; }
+  html.native-app .focused-picker .length-option.active:after,
+  html.native-app .focused-picker .length-option:after {
+    content: "开始 →";
+    position: absolute;
+    position: static;
+    grid-column: 3;
+    grid-row: 2;
+    align-self: start;
+    justify-self: end;
+    margin-top: 3px;
+    color: var(--teal-dark);
+    font-size: 11px;
+    font-weight: 900;
+  }
+  html.native-app .stage-explainer { display: none; }
+}
+
+@media (max-width: 800px) and (max-height: 650px) {
+  html.native-app.home-mode .home-main { grid-template-rows: 122px minmax(0, 1fr); gap: 8px; }
+  html.native-app .app-home-intro { padding: 12px 17px; }
+  html.native-app .app-home-intro > p { margin-bottom: 5px; }
+  html.native-app .app-home-intro h1 { font-size: 1.45rem; }
+  html.native-app .app-home-intro h1 br { display: none; }
+  html.native-app .app-home-intro > div { margin-top: 8px; }
+  html.native-app .focused-picker .compact-head > p:last-child { display: none; }
+}
+
+@media (max-width: 460px) {
+  .stage-explainer { grid-template-columns: 1fr; }
+  .assessment-question .scale label.dot-option small { display: none; }
+  .assessment-question .scale label.dot-option { min-height: 37px; grid-template-rows: 1fr; }
+  .assessment-question .scale-caption { margin-top: 6px; }
 }
 "#;

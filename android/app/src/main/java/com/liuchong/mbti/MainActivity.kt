@@ -33,6 +33,7 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var serverPort = -1
     private var restorePath = "/"
+    private var bottomSystemInsetPx = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,6 +53,7 @@ class MainActivity : Activity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(247, 246, 242)) }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            bottomSystemInsetPx = bars.bottom
             view.setPadding(0, bars.top, 0, bars.bottom)
             insets
         }
@@ -78,6 +80,7 @@ class MainActivity : Activity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            userAgentString = "$userAgentString MBTIApp/1.0"
             allowFileAccess = false
             allowContentAccess = false
             setSupportMultipleWindows(false)
@@ -97,6 +100,11 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                val bottomInsetCss = bottomSystemInsetPx / resources.displayMetrics.density
+                view.evaluateJavascript(
+                    "document.documentElement.style.setProperty('--android-bottom-inset', '${bottomInsetCss}px')",
+                    null
+                )
                 progress.visibility = View.GONE
                 status.visibility = View.GONE
                 webView.visibility = View.VISIBLE

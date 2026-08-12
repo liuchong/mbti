@@ -12,6 +12,7 @@ internal object NavigationPolicy {
         if (!isLocalAppUrl(url, port)) return null
         val uri = URI(url)
         val query = uri.rawQuery?.let { "?$it" }.orEmpty()
-        return "${uri.rawPath.ifBlank { "/" }}$query"
+        val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
+        return "${uri.rawPath.ifBlank { "/" }}$query$fragment"
     }
 }
