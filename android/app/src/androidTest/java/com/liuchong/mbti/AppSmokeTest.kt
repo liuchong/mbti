@@ -79,7 +79,7 @@ class AppSmokeTest {
         assertTrue("a complete 120-question submission should open its report",
             device.wait(Until.hasObject(By.text("你的人格画像")), 20_000))
         assertTrue(evaluateBoolean("location.pathname.startsWith('/report/')"))
-        assertTrue(evaluateBoolean("document.body.innerText.includes('人格与答案已保存在当前设备')"))
+        assertTrue(evaluateBoolean("document.body.innerText.includes('SQLite 数据库')"))
         assertTrue(evaluateBoolean("document.querySelectorAll('.native-metric-link').length === 4"))
         assertTrue(evaluateBoolean("document.querySelector('[data-native-back]') !== null"))
         assertTrue(evaluateBoolean("(()=>{document.querySelector('.native-metric-link').click();return true})()"))
@@ -106,6 +106,28 @@ class AppSmokeTest {
         assertTrue(evaluateBoolean("document.body.innerText.includes('已复用 120 题')"))
         assertTrue("a 120-to-200 upgrade should start at the first new question", evaluateBoolean(
             "document.getElementById('assessment-current').textContent.trim() === '121'",
+        ))
+
+        assertTrue(evaluateBoolean("(()=>{location.href='/accounts';return true})()"))
+        SystemClock.sleep(800)
+        assertTrue(evaluateBoolean("document.body.innerText.includes('用户档案')"))
+        assertTrue(evaluateBoolean(
+            "(()=>{const input=document.querySelector('.native-create-account input');" +
+                "input.value='测试档案';input.form.requestSubmit();return true})()",
+        ))
+        SystemClock.sleep(900)
+        assertTrue("a new account must start without another account's personality", evaluateBoolean(
+            "location.pathname === '/' && document.getElementById('native-guest-home').hidden === false",
+        ))
+        assertTrue(evaluateBoolean("(()=>{location.href='/accounts';return true})()"))
+        SystemClock.sleep(700)
+        assertTrue(evaluateBoolean("document.body.innerText.includes('测试档案')"))
+        assertTrue(evaluateBoolean(
+            "(()=>{document.querySelector('form[action=\"/accounts/switch\"]').requestSubmit();return true})()",
+        ))
+        SystemClock.sleep(900)
+        assertTrue("switching back must restore the original report", evaluateBoolean(
+            "location.pathname === '/' && document.getElementById('native-member-count').textContent === '120'",
         ))
 
         assertTrue(evaluateBoolean("(()=>{location.href='/types';return true})()"))

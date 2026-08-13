@@ -19,7 +19,7 @@ fn app_start(title: &str) -> String {
         r#"<!doctype html><html lang="zh-CN" class="app-native"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>{}</title><link rel="stylesheet" href="/assets/app-native.css"></head><body>
-<header class="native-topbar"><a href="/" class="native-brand"><img src="/assets/mbti-icon.svg" alt=""><span><b>MBTI</b><small>人格探索</small></span></a><a href="/theory" class="native-info" aria-label="理论说明">i</a></header>"#,
+<header class="native-topbar"><a href="/" class="native-brand"><img src="/assets/mbti-icon.svg" alt=""><span><b>MBTI</b><small>人格探索</small></span></a><a href="/accounts" class="native-account-entry" aria-label="切换用户档案">◎</a></header>"#,
         escape_html(title)
     )
 }
@@ -270,7 +270,68 @@ fn avatar_image(kind: &str, class_name: &str) -> String {
     )
 }
 
-pub(super) fn render_home_page() -> String {
+fn snapshot_profile_json(snapshot: Option<&AccountSnapshot>) -> String {
+    let Some(snapshot) = snapshot else {
+        return "{}".to_string();
+    };
+    let Some(best) = &snapshot.best else {
+        return "{}".to_string();
+    };
+    let answers = best
+        .answers
+        .iter()
+        .map(|(key, value)| format!("{}:{}", escape_javascript_string(key), value))
+        .collect::<Vec<_>>()
+        .join(",");
+    let history = snapshot
+        .assessments
+        .iter()
+        .map(|item| {
+            format!(
+                "{{reportPath:{},kind:{},name:{},confidence:{},completedCount:{},completedAt:{}}}",
+                escape_javascript_string(&format!("/report/{}", item.report_id)),
+                escape_javascript_string(&item.kind),
+                escape_javascript_string(profile_for(&item.kind).name),
+                item.confidence,
+                item.question_count,
+                item.completed_at.saturating_mul(1000),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{version:2,accountId:{},accountName:{},kind:{},name:{},confidence:{},completedCount:{},answers:{{{}}},reportPath:{},history:[{}]}}",
+        escape_javascript_string(&snapshot.active.id),
+        escape_javascript_string(&snapshot.active.display_name),
+        escape_javascript_string(&best.kind),
+        escape_javascript_string(profile_for(&best.kind).name),
+        best.confidence,
+        best.question_count,
+        answers,
+        escape_javascript_string(&format!("/report/{}", best.report_id)),
+        history,
+    )
+}
+
+fn snapshot_draft_json(snapshot: Option<&AccountSnapshot>, question_count: usize) -> String {
+    let Some(draft) = snapshot.and_then(|value| {
+        value
+            .drafts
+            .iter()
+            .find(|draft| draft.question_count == question_count)
+    }) else {
+        return "{}".to_string();
+    };
+    let answers = draft
+        .answers
+        .iter()
+        .map(|(key, value)| format!("{}:{}", escape_javascript_string(key), value))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{step:{},answers:{{{}}}}}", draft.step, answers)
+}
+
+pub(super) fn render_home_page(snapshot: Option<&AccountSnapshot>) -> String {
     let options = [
         (40, "核心探索", "约 6 分钟", "四维核心偏好"),
         (80, "稳定复核", "约 12 分钟", "增加跨场景验证"),
@@ -284,9 +345,9 @@ pub(super) fn render_home_page() -> String {
             count, count, name, count, name, duration, summary
         ));
     }
-    body.push_str(
-        r#"</div></div>
+    body.push_str(&r#"</div></div>
 <div id="native-member-home" class="native-member-home" hidden>
+  <a class="native-active-account" href="/accounts"><span>当前档案</span><b id="native-account-name"></b><i>切换 ›</i></a>
   <div class="native-member-card"><img id="native-member-avatar" src="" alt=""><div><small>我的人格</small><strong id="native-member-kind"></strong><b id="native-member-name"></b><span><i id="native-member-confidence"></i> 倾向清晰度 · <i id="native-member-count"></i> 题</span></div><a id="native-member-report" href="/history">查看报告 →</a></div>
   <div class="native-home-title"><b>继续提高测评深度</b><a href="/history">测评记录 →</a></div>
   <div class="native-depth-list native-member-depths">
@@ -297,35 +358,63 @@ pub(super) fn render_home_page() -> String {
   </div>
 </div>
 <script>(()=>{
-let profile={};try{profile=JSON.parse(localStorage.getItem('mbti-user-memory-v1')||'{}')}catch(_){}
+const profile=__PROFILE__;
 const valid=/^(INTJ|INTP|ENTJ|ENTP|INFJ|INFP|ENFJ|ENFP|ISTJ|ISFJ|ESTJ|ESFJ|ISTP|ISFP|ESTP|ESFP)$/.test(profile.kind||'');
 if(!valid||!Number(profile.completedCount))return;
 const completed=Number(profile.completedCount);document.getElementById('native-guest-home').hidden=true;
 const member=document.getElementById('native-member-home');member.hidden=false;
+document.getElementById('native-account-name').textContent=profile.accountName||'我的档案';
 const avatar=document.getElementById('native-member-avatar');avatar.src=`/assets/personality-avatars/${profile.kind.toLowerCase()}.webp`;avatar.alt=`${profile.kind} 人格化身`;
 document.getElementById('native-member-kind').textContent=profile.kind;document.getElementById('native-member-name').textContent=profile.name||'人格画像';document.getElementById('native-member-confidence').textContent=`${profile.confidence||'--'}%`;document.getElementById('native-member-count').textContent=completed;
 document.getElementById('native-member-report').href=profile.reportPath||'/history';
 const next=[40,80,120,200].find(count=>count>completed);
 document.querySelectorAll('[data-member-depth]').forEach(link=>{const count=Number(link.dataset.memberDepth);const detail=link.querySelector('small');const action=link.querySelector('i');if(count<=completed){link.href=profile.reportPath||'/history';link.classList.add('done');detail.textContent=count===completed?'当前人格基线':'已被更深结果覆盖';action.textContent='✓';}else{link.href=`/test?questions=${count}&upgrade=1`;detail.textContent=`只补 ${count-completed} 道新题`;action.textContent=count===next?'升级 →':'→';if(count===next)link.classList.add('next');}});
-})()</script>"#,
-    );
+})()</script>"#.replace("__PROFILE__", &snapshot_profile_json(snapshot)));
     render_page("MBTI", "home", None, vec![AppPane::new("首页", body)])
 }
 
-pub(super) fn render_history_page() -> String {
+pub(super) fn render_history_page(snapshot: Option<&AccountSnapshot>) -> String {
     let mut body = app_heading(
         "LOCAL REPORT HISTORY",
         "测评记录",
         "这里只显示当前设备记录的匿名报告。重新打开不会消耗次数，也可以继续查看所有专题和导出文件。",
     );
-    body.push_str(r#"<div id="native-user-history" class="native-history-list"></div><div id="native-user-history-empty" class="native-empty-state"><b>还没有测评记录</b><p>完成一次测评后，结果会自动保存在这里。</p><a class="native-primary" href="/test?questions=40">开始测评</a></div>
-<script>(()=>{let profile={};try{profile=JSON.parse(localStorage.getItem('mbti-user-memory-v1')||'{}')}catch(_){}const history=Array.isArray(profile.history)?profile.history:[];if(!history.length)return;const safe=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));document.getElementById('native-user-history-empty').hidden=true;const list=document.getElementById('native-user-history');history.forEach(item=>{if(!item||!item.reportPath||!/^\/report\/[a-zA-Z0-9-]+$/.test(item.reportPath)||!/^(INTJ|INTP|ENTJ|ENTP|INFJ|INFP|ENFJ|ENFP|ISTJ|ISFJ|ESTJ|ESFJ|ISTP|ISFP|ESTP|ESFP)$/.test(item.kind||''))return;const link=document.createElement('a');link.href=item.reportPath;const kind=item.kind;const date=item.completedAt?new Date(item.completedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'本机保存';link.innerHTML=`<span class="native-avatar-thumb"><img src="/assets/personality-avatars/${kind.toLowerCase()}.webp" alt=""><b>${safe(kind)}</b></span><div><b>${safe(kind)} · ${safe(item.name||'人格报告')}</b><small>${safe(item.completedCount||'--')} 题 · 置信度 ${safe(item.confidence||'--')}%</small><time>${safe(date)} · 本机保存</time></div><i>→</i>`;list.appendChild(link);});})()</script>"#);
+    body.push_str(&format!(r#"<a class="native-active-account" href="/accounts"><span>当前档案</span><b>{}</b><i>切换 ›</i></a><div id="native-user-history" class="native-history-list"></div><div id="native-user-history-empty" class="native-empty-state"><b>还没有测评记录</b><p>完成一次测评后，结果会自动保存在这里。</p><a class="native-primary" href="/test?questions=40">开始测评</a></div>
+<script>(()=>{{const profile={};const history=Array.isArray(profile.history)?profile.history:[];if(!history.length)return;const safe=value=>String(value??'').replace(/[&<>"']/g,char=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[char]));document.getElementById('native-user-history-empty').hidden=true;const list=document.getElementById('native-user-history');history.forEach(item=>{{if(!item||!item.reportPath||!/^\/report\/[a-zA-Z0-9-]+$/.test(item.reportPath)||!/^(INTJ|INTP|ENTJ|ENTP|INFJ|INFP|ENFJ|ENFP|ISTJ|ISFJ|ESTJ|ESFJ|ISTP|ISFP|ESTP|ESFP)$/.test(item.kind||''))return;const link=document.createElement('a');link.href=item.reportPath;const kind=item.kind;const date=item.completedAt?new Date(item.completedAt).toLocaleString('zh-CN',{{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}}):'本机保存';link.innerHTML=`<span class="native-avatar-thumb"><img src="/assets/personality-avatars/${{kind.toLowerCase()}}.webp" alt=""><b>${{safe(kind)}}</b></span><div><b>${{safe(kind)}} · ${{safe(item.name||'人格报告')}}</b><small>${{safe(item.completedCount||'--')}} 题 · 置信度 ${{safe(item.confidence||'--')}}%</small><time>${{safe(date)}} · SQLite 保存</time></div><i>→</i>`;list.appendChild(link);}});}})()</script>"#,
+        escape_html(snapshot.map(|value| value.active.display_name.as_str()).unwrap_or("我的档案")),
+        snapshot_profile_json(snapshot)));
     render_page(
         "测评记录",
         "home",
         Some(r#"<div class="native-history-bar"><a href="/">‹ 首页</a><span>报告不会因返回而消失</span></div>"#.to_string()),
         vec![AppPane::new("记录", body)],
     )
+}
+
+pub(super) fn render_accounts_page(snapshot: &AccountSnapshot) -> String {
+    let mut body = app_heading(
+        "LOCAL IDENTITIES",
+        "用户档案",
+        "每个档案都有独立人格、历史与升级进度。数据保存在本机 SQLite，可在未来绑定云端账号。",
+    );
+    body.push_str("<div class=\"native-account-list\">");
+    for account in &snapshot.accounts {
+        let active = account.id == snapshot.active.id;
+        body.push_str(&format!(
+            r#"<article class="native-account-row{}"><div><span>{}</span><b>{}</b><small>{}</small></div>{}</article>"#,
+            if active { " active" } else { "" },
+            if active { "当前" } else { "本地" },
+            escape_html(&account.display_name),
+            if active { "正在使用此档案" } else { "人格与进度相互独立" },
+            if active {
+                format!(r#"<form method="post" action="/accounts/rename"><input type="hidden" name="account_id" value="{}"><input name="display_name" maxlength="24" value="{}" aria-label="档案名称"><button>保存名称</button></form>"#, escape_html(&account.id), escape_html(&account.display_name))
+            } else {
+                format!(r#"<form method="post" action="/accounts/switch"><input type="hidden" name="account_id" value="{}"><button>切换到此档案</button></form>"#, escape_html(&account.id))
+            }
+        ));
+    }
+    body.push_str(r#"</div><form class="native-create-account" method="post" action="/accounts/create"><label><b>新建本地档案</b><span>例如：工作状态、生活状态或家庭成员</span><input name="display_name" maxlength="24" required placeholder="输入档案名称"></label><button class="native-primary">创建并切换</button></form><div class="native-storage-note"><b>可接入式存储</b><p>当前提供者：Local SQLite。账号、测评和修订记录使用稳定 ID；服务端、WebDAV 与网盘同步可通过存储适配器接入。</p></div>"#);
+    render_page("用户档案", "home", Some(r#"<div class="native-history-bar"><a href="/">‹ 首页</a><span>本地虚拟账号</span></div>"#.to_string()), vec![AppPane::new("档案", body)])
 }
 
 pub(super) fn render_types_page() -> String {
@@ -874,13 +963,8 @@ pub(super) fn render_report_page(
     );
     if report_id.is_some() {
         overview.push_str(
-            r#"<div class="native-saved-note"><span>✓ 人格与答案已保存在当前设备</span><a href="/history">查看测评记录 →</a></div>"#,
+            r#"<div class="native-saved-note"><span>✓ 已保存到当前用户档案的 SQLite 数据库</span><a href="/history">查看测评记录 →</a></div>"#,
         );
-        overview.push_str(&user_memory_script(
-            answers,
-            result,
-            report_id.expect("checked report id"),
-        ));
     }
     overview.push_str("<div class=\"native-dimension-list\">");
     for dimension in result.dimensions {
@@ -1030,7 +1114,10 @@ pub(super) fn render_report_page(
     )
 }
 
-pub(super) fn render_test_page(question_count: usize) -> String {
+pub(super) fn render_test_page(
+    question_count: usize,
+    snapshot: Option<&AccountSnapshot>,
+) -> String {
     let question_count = normalize_question_count(Some(question_count));
     let questions = staged_questions_for_count(question_count);
     let mut html = format!(
@@ -1063,8 +1150,7 @@ pub(super) fn render_test_page(question_count: usize) -> String {
             render_scale(question)
         ));
     }
-    html.push_str(
-        r#"<footer class="assessment-actions"><button id="assessment-previous" type="button">上一题</button><p id="assessment-status">选择最接近长期自然状态的答案</p><button id="assessment-next" class="primary" type="button">下一题</button><button id="assessment-submit" class="primary" type="submit" hidden>生成报告</button></footer></form>
+    html.push_str(&r#"<footer class="assessment-actions"><button id="assessment-previous" type="button">上一题</button><p id="assessment-status">选择最接近长期自然状态的答案</p><button id="assessment-next" class="primary" type="button">下一题</button><button id="assessment-submit" class="primary" type="submit" hidden>生成报告</button></footer></form>
 <script>
 (() => {
   const form = document.getElementById('native-test');
@@ -1078,18 +1164,15 @@ pub(super) fn render_test_page(question_count: usize) -> String {
   const stageKicker = document.getElementById('assessment-stage-kicker');
   const status = document.getElementById('assessment-status');
   const memoryNote = document.getElementById('native-assessment-memory');
-  const key = `mbti-native-assessment-${form.dataset.count}`;
+  const profile = __PROFILE__;
+  const serverDraft = __DRAFT__;
   const requestUrl = new URL(location.href);
   const freshStart = requestUrl.searchParams.get('restart') === '1';
   if (freshStart) {
-    localStorage.removeItem(key);
     requestUrl.searchParams.delete('restart');
     history.replaceState(null, '', requestUrl.pathname + requestUrl.search + requestUrl.hash);
   }
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(key) || '{}'); } catch (_) {}
-  let profile = {};
-  try { profile = JSON.parse(localStorage.getItem('mbti-user-memory-v1') || '{}'); } catch (_) {}
+  const saved = freshStart ? {} : serverDraft;
   const inheritedAnswers = freshStart ? {} : (profile.answers || {});
   const restoredAnswers = {...inheritedAnswers, ...(saved.answers || {})};
   Object.entries(restoredAnswers).forEach(([name, value]) => {
@@ -1115,7 +1198,15 @@ pub(super) fn render_test_page(question_count: usize) -> String {
   }
   const answers = () => Object.fromEntries([...form.querySelectorAll('input:checked')].map(input => [input.name, input.value]));
   const selected = () => Boolean(questions[current].querySelector('input:checked'));
-  const persist = () => localStorage.setItem(key, JSON.stringify({step:current, answers:answers()}));
+  let persistTimer = 0;
+  const persist = () => {
+    clearTimeout(persistTimer);
+    persistTimer = window.setTimeout(() => {
+      const payload = new URLSearchParams({question_count:form.dataset.count,step:String(current)});
+      Object.entries(answers()).forEach(([name,value]) => payload.set(name,value));
+      fetch('/api/draft',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:payload.toString(),keepalive:true}).catch(()=>{});
+    }, 120);
+  };
   const show = (index, direction = 0) => {
     current = Math.max(0, Math.min(index, questions.length - 1));
     questions.forEach((question, questionIndex) => {
@@ -1165,15 +1256,15 @@ pub(super) fn render_test_page(question_count: usize) -> String {
       return;
     }
     persist();
-    sessionStorage.setItem('mbti-pending-assessment', key);
     submit.disabled = true;
     submit.textContent = '正在生成报告…';
     status.textContent = '答案已保存，正在生成报告';
   });
   show(current);
 })();
-</script></body></html>"#,
-    );
+</script></body></html>"#
+        .replace("__PROFILE__", &snapshot_profile_json(snapshot))
+        .replace("__DRAFT__", &snapshot_draft_json(snapshot, question_count)));
     html
 }
 
@@ -1305,6 +1396,16 @@ button, select { font: inherit; }
 .native-member-card > div { min-width:0; display:grid; align-content:center; gap:3px; padding:10px 10px 4px 0; }
 .native-member-card small { color:var(--teal-dark); font-size:9px; font-weight:900; letter-spacing:.08em; }.native-member-card strong { font-size:1.8rem; line-height:1; }.native-member-card b { overflow:hidden; font-size:12px; text-overflow:ellipsis; white-space:nowrap; }.native-member-card span { color:var(--muted); font-size:9px; }.native-member-card span i { color:var(--teal-dark); font-style:normal; font-weight:900; }
 .native-member-card > a { display:flex; align-items:center; align-self:stretch; padding-right:10px; border-top:1px solid #c8ddd8; color:var(--teal-dark); font-size:10px; font-weight:900; }
+.native-account-entry { width:34px; height:34px; display:grid; place-items:center; border:1px solid #c9ddd8; border-radius:50%; color:var(--teal-dark); background:#e8f4f1; font-size:18px; font-weight:900; }
+.native-active-account { flex:0 0 38px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:8px; align-items:center; padding:7px 10px; border-bottom:1px solid #c9ddd8; color:#315f59; background:#edf7f4; }
+.native-active-account span,.native-active-account i { font-size:9px; font-style:normal; }.native-active-account b { overflow:hidden; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
+.native-account-list { margin-top:14px; border-top:1px solid var(--line); }
+.native-account-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; padding:13px 3px; border-bottom:1px solid var(--line); }
+.native-account-row.active { margin-inline:-8px; padding-inline:11px; background:#edf7f4; box-shadow:inset 3px 0 var(--teal); }
+.native-account-row > div { min-width:0; display:grid; gap:3px; }.native-account-row > div span { color:var(--teal-dark); font-size:8px; font-weight:900; letter-spacing:.08em; }.native-account-row > div b { overflow:hidden; font-size:14px; text-overflow:ellipsis; white-space:nowrap; }.native-account-row > div small { color:var(--muted); font-size:9px; }
+.native-account-row form { display:flex; gap:5px; align-items:center; }.native-account-row input,.native-create-account input { width:112px; min-height:36px; padding:7px 9px; border:1px solid #cbd9d6; border-radius:7px; color:var(--ink); background:#fff; }.native-account-row button,.native-create-account button { min-height:36px; padding:7px 10px; border:1px solid #bfd5d0; border-radius:7px; color:var(--teal-dark); background:#fff; font-size:9px; font-weight:900; }
+.native-create-account { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:end; margin-top:22px; padding:15px; background:#f2f0f8; }.native-create-account label { display:grid; gap:5px; }.native-create-account label b { font-size:13px; }.native-create-account label span { color:var(--muted); font-size:9px; }.native-create-account input { width:100%; }.native-create-account .native-primary { margin:0; color:#fff; background:var(--teal); }
+.native-storage-note { margin-top:14px; padding:13px 15px; border-left:3px solid var(--violet); background:#f7f6fb; }.native-storage-note b { font-size:11px; }.native-storage-note p { margin:5px 0 0; color:var(--muted); font-size:9px; line-height:1.5; }
 .native-member-depths a.done { opacity:.66; }.native-member-depths a.next { margin-inline:-4px; padding-inline:8px; background:#f1eefa; box-shadow:inset 3px 0 #7656a6; }
 .native-visual { min-height:190px; display:grid; place-content:center; margin-top:18px; border-left:5px solid var(--teal); background:linear-gradient(120deg,#e7f4f1,#f1edfb); text-align:center; }
 .native-visual b { color:var(--teal-dark); font-size:4.35rem; line-height:1; }

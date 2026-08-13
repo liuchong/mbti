@@ -37,7 +37,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        restorePath = savedInstanceState?.getString(KEY_PATH) ?: "/"
+        restorePath = NavigationPolicy.sanitizeRestorePath(
+            savedInstanceState?.getString(KEY_PATH)
+                ?: getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_LAST_PATH, "/")
+                ?: "/"
+        )
         setContentView(buildContentView())
         configureWebView()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -108,6 +112,12 @@ class MainActivity : Activity() {
                 progress.visibility = View.GONE
                 status.visibility = View.GONE
                 webView.visibility = View.VISIBLE
+                NavigationPolicy.pathForRestore(url, serverPort)?.let { path ->
+                    getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_LAST_PATH, NavigationPolicy.sanitizeRestorePath(path))
+                        .apply()
+                }
             }
 
             override fun onReceivedError(
@@ -129,7 +139,7 @@ class MainActivity : Activity() {
                 return@execute
             }
             serverPort = port
-            val target = "http://127.0.0.1:$port${sanitizePath(restorePath)}"
+            val target = "http://127.0.0.1:$port${NavigationPolicy.sanitizeRestorePath(restorePath)}"
             runOnUiThread { webView.loadUrl(target) }
         }
     }
@@ -147,9 +157,6 @@ class MainActivity : Activity() {
         }
         return false
     }
-
-    private fun sanitizePath(path: String): String =
-        if (path.startsWith("/") && !path.startsWith("//")) path else "/"
 
     private fun openExternal(uri: Uri) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
@@ -214,5 +221,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val KEY_PATH = "current_path"
+        private const val PREFS_NAME = "mbti-native-state"
+        private const val KEY_LAST_PATH = "last_trusted_path"
     }
 }

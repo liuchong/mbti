@@ -10,7 +10,12 @@ use std::sync::{Mutex, OnceLock, RwLock};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod account_store;
 mod app_ui;
+
+use account_store::{
+    AccountRepository, AccountSnapshot, AssessmentDraft, SqliteAccountRepository, StoredAssessment,
+};
 
 #[derive(Clone, Copy)]
 struct Question {
@@ -2022,6 +2027,7 @@ pub fn run_desktop_server() -> std::io::Result<()> {
 
 pub fn start_embedded_server(data_root: PathBuf) -> std::io::Result<u16> {
     set_data_root(data_root);
+    initialize_account_storage()?;
     let mut state = EMBEDDED_SERVER_PORT
         .lock()
         .map_err(|_| std::io::Error::other("embedded server state poisoned"))?;
@@ -2047,6 +2053,77 @@ pub fn set_data_root(data_root: PathBuf) {
     if let Ok(mut current) = root.write() {
         *current = data_root;
     }
+}
+
+fn data_root() -> PathBuf {
+    DATA_ROOT
+        .get_or_init(|| RwLock::new(PathBuf::from("data")))
+        .read()
+        .map(|root| root.clone())
+        .unwrap_or_else(|_| PathBuf::from("data"))
+}
+
+fn account_repository() -> SqliteAccountRepository {
+    SqliteAccountRepository::new(data_root().join("mbti-profiles.sqlite3"))
+}
+
+fn initialize_account_storage() -> std::io::Result<()> {
+    let repository = account_repository();
+    repository
+        .initialize()
+        .map_err(|error| std::io::Error::other(format!("initialize profile database: {error}")))?;
+    migrate_legacy_reports(&repository)
+}
+
+fn migrate_legacy_reports(repository: &SqliteAccountRepository) -> std::io::Result<()> {
+    let account_id = repository
+        .active_account_id()
+        .map_err(|error| std::io::Error::other(format!("load active account: {error}")))?;
+    let directory = report_storage_dir();
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("answers") {
+            continue;
+        }
+        let Some(report_id) = path.file_stem().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let Some(answers) = load_report_answers(report_id) else {
+            continue;
+        };
+        let result = score(&answers);
+        let completed_at = entry
+            .metadata()
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or_default();
+        let assessment = StoredAssessment {
+            report_id: report_id.to_string(),
+            account_id: account_id.clone(),
+            kind: result.kind,
+            confidence: result.confidence,
+            question_count: answers.len(),
+            answers,
+            completed_at,
+            revision: 1,
+            sync_state: "pending".to_string(),
+        };
+        repository
+            .import_legacy_assessment(&assessment)
+            .map_err(|error| {
+                std::io::Error::other(format!("migrate report {report_id}: {error}"))
+            })?;
+    }
+    Ok(())
+}
+
+fn account_snapshot() -> Option<AccountSnapshot> {
+    account_repository().snapshot().ok()
 }
 
 fn serve_listener(listener: TcpListener) -> std::io::Result<()> {
@@ -2151,7 +2228,8 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         ("GET", "/") => respond_html(
             &mut stream,
             &if app_request {
-                app_ui::render_home_page()
+                let snapshot = account_snapshot();
+                app_ui::render_home_page(snapshot.as_ref())
             } else {
                 render_home_page()
             },
@@ -2159,7 +2237,14 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         ("GET", "/test") => respond_html(
             &mut stream,
             &if app_request {
-                app_ui::render_test_page(question_count_from_query(query))
+                let question_count = question_count_from_query(query);
+                if query.split('&').any(|part| part == "restart=1") {
+                    if let Ok(account_id) = account_repository().active_account_id() {
+                        let _ = account_repository().clear_draft(&account_id, question_count);
+                    }
+                }
+                let snapshot = account_snapshot();
+                app_ui::render_test_page(question_count, snapshot.as_ref())
             } else {
                 render_test_page(question_count_from_query(query))
             },
@@ -2175,11 +2260,135 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         ("GET", "/history") => respond_html(
             &mut stream,
             &if app_request {
-                app_ui::render_history_page()
+                let snapshot = account_snapshot();
+                app_ui::render_history_page(snapshot.as_ref())
             } else {
                 render_history_page()
             },
         ),
+        ("GET", "/accounts") if app_request => {
+            if let Some(snapshot) = account_snapshot() {
+                respond_html(&mut stream, &app_ui::render_accounts_page(&snapshot))
+            } else {
+                respond(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "text/plain; charset=utf-8",
+                    b"Profile database unavailable",
+                    None,
+                )
+            }
+        }
+        ("POST", "/accounts/create") if app_request => {
+            let fields = parse_form_fields(body);
+            let name = fields
+                .get("display_name")
+                .map(String::as_str)
+                .unwrap_or_default();
+            match account_repository().create_account(name) {
+                Ok(_) => respond_redirect(&mut stream, "/"),
+                Err(error) => respond(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "text/plain; charset=utf-8",
+                    format!("create account: {error}").as_bytes(),
+                    None,
+                ),
+            }
+        }
+        ("POST", "/accounts/switch") if app_request => {
+            let fields = parse_form_fields(body);
+            let id = fields
+                .get("account_id")
+                .map(String::as_str)
+                .unwrap_or_default();
+            match account_repository().switch_account(id) {
+                Ok(()) => respond_redirect(&mut stream, "/"),
+                Err(_) => respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain; charset=utf-8",
+                    b"Unknown account",
+                    None,
+                ),
+            }
+        }
+        ("POST", "/accounts/rename") if app_request => {
+            let fields = parse_form_fields(body);
+            let id = fields
+                .get("account_id")
+                .map(String::as_str)
+                .unwrap_or_default();
+            let name = fields
+                .get("display_name")
+                .map(String::as_str)
+                .unwrap_or_default();
+            match account_repository().rename_account(id, name) {
+                Ok(()) => respond_redirect(&mut stream, "/accounts"),
+                Err(_) => respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain; charset=utf-8",
+                    b"Unable to rename account",
+                    None,
+                ),
+            }
+        }
+        ("POST", "/api/draft") if app_request => {
+            let fields = parse_form_fields(body);
+            let question_count = fields
+                .get("question_count")
+                .and_then(|value| value.parse::<usize>().ok())
+                .map(|value| normalize_question_count(Some(value)))
+                .unwrap_or(DEFAULT_QUESTION_COUNT);
+            let step = fields
+                .get("step")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or_default()
+                .min(question_count.saturating_sub(1));
+            let answers = fields
+                .iter()
+                .filter_map(|(key, value)| {
+                    if !key.starts_with('q') {
+                        return None;
+                    }
+                    value
+                        .parse::<i32>()
+                        .ok()
+                        .map(|value| (key.clone(), value.clamp(-3, 3)))
+                })
+                .collect::<HashMap<_, _>>();
+            let repository = account_repository();
+            let saved = repository.active_account_id().and_then(|account_id| {
+                repository.save_draft(&AssessmentDraft {
+                    account_id,
+                    question_count,
+                    step,
+                    answers,
+                    updated_at: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|duration| duration.as_secs() as i64)
+                        .unwrap_or_default(),
+                    revision: 1,
+                })
+            });
+            match saved {
+                Ok(()) => respond(
+                    &mut stream,
+                    "204 No Content",
+                    "text/plain; charset=utf-8",
+                    b"",
+                    None,
+                ),
+                Err(error) => respond(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "text/plain; charset=utf-8",
+                    format!("save draft: {error}").as_bytes(),
+                    None,
+                ),
+            }
+        }
         ("GET", "/compatibility") => respond_html(
             &mut stream,
             &if app_request {
@@ -2329,7 +2538,33 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             let answers = parse_answers(body);
             let result = score(&answers);
             let report_id = create_report_id(&answers, &result.kind);
-            match save_report_answers(&report_id, &answers) {
+            match save_report_answers(&report_id, &answers).and_then(|_| {
+                if !app_request {
+                    return Ok(());
+                }
+                let repository = account_repository();
+                let account_id = repository
+                    .active_account_id()
+                    .map_err(|error| std::io::Error::other(format!("active account: {error}")))?;
+                let completed_at = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_secs() as i64)
+                    .unwrap_or_default();
+                repository
+                    .record_assessment(&StoredAssessment {
+                        report_id: report_id.clone(),
+                        account_id: account_id.clone(),
+                        kind: result.kind.clone(),
+                        confidence: result.confidence,
+                        question_count: answers.len(),
+                        answers: answers.clone(),
+                        completed_at,
+                        revision: 1,
+                        sync_state: "pending".to_string(),
+                    })
+                    .and_then(|_| repository.clear_draft(&account_id, answers.len()))
+                    .map_err(|error| std::io::Error::other(format!("save profile result: {error}")))
+            }) {
                 Ok(()) => respond_redirect(&mut stream, &format!("/report/{report_id}")),
                 Err(err) => respond(
                     &mut stream,
@@ -2541,7 +2776,7 @@ fn load_report_answers(report_id: &str) -> Option<HashMap<String, i32>> {
         let value = parts.next().unwrap_or_default();
         if key.starts_with('q') {
             if let Ok(number) = value.parse::<i32>() {
-                answers.insert(key.to_string(), number.clamp(-2, 2));
+                answers.insert(key.to_string(), number.clamp(-3, 3));
             }
         }
     }
@@ -4549,6 +4784,20 @@ fn parse_answers(body: &str) -> HashMap<String, i32> {
     answers
 }
 
+fn parse_form_fields(body: &str) -> HashMap<String, String> {
+    body.split('&')
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = percent_decode(key);
+            if key.is_empty() {
+                None
+            } else {
+                Some((key, percent_decode(value)))
+            }
+        })
+        .collect()
+}
+
 fn percent_decode(input: &str) -> String {
     let mut bytes = Vec::new();
     let mut chars = input.as_bytes().iter().copied().peekable();
@@ -6407,15 +6656,16 @@ mod tests {
             assert!(!page.contains("class=\"topbar\""));
         }
 
-        let assessment = app_ui::render_test_page(40);
+        let assessment = app_ui::render_test_page(40, None);
         assert!(assessment.contains("class=\"native-assessment\""));
         assert_eq!(assessment.matches("class=\"native-question").count(), 40);
         assert!(assessment.contains("const answeredQuestions = new Set"));
         assert!(assessment.contains("if (!wasAnswered && selectedIndex < questions.length - 1)"));
-        let home = app_ui::render_home_page();
+        let home = app_ui::render_home_page(None);
         assert!(home.contains("questions=200"));
         assert!(!home.contains("questions=200&restart=1"));
-        assert!(home.contains("mbti-user-memory-v1"));
+        assert!(home.contains("const profile={}"));
+        assert!(home.contains("/accounts"));
         assert!(home.contains("只补 ${count-completed} 道新题"));
 
         let result = score(&HashMap::new());
@@ -6424,7 +6674,8 @@ mod tests {
         assert_eq!(report.matches("class=\"native-metric-link\"").count(), 4);
         assert!(report.contains("查看测评记录"));
         assert!(report.contains("data-native-focus=\"dimension-ei\""));
-        assert!(assessment.contains("sessionStorage.setItem('mbti-pending-assessment', key)"));
+        assert!(assessment.contains("fetch('/api/draft'"));
+        assert!(!assessment.contains("localStorage.setItem(key"));
         assert!(assessment.contains("const inheritedAnswers"));
         assert!(assessment.contains("upgradeMode && firstMissing"));
         assert!(!assessment

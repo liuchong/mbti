@@ -18,4 +18,11 @@ class NavigationPolicyTest {
         assertEquals("/?questions=40#test", NavigationPolicy.pathForRestore("http://127.0.0.1:43127/?questions=40#test", 43127))
         assertEquals(null, NavigationPolicy.pathForRestore("https://example.com/report", 43127))
     }
+
+    @Test fun coldStartRestoresOnlyKnownApplicationRoutes() {
+        assertEquals("/test?questions=120#q=37", NavigationPolicy.sanitizeRestorePath("/test?questions=120#q=37"))
+        assertEquals("/report/intp-abc123", NavigationPolicy.sanitizeRestorePath("/report/intp-abc123"))
+        assertEquals("/", NavigationPolicy.sanitizeRestorePath("//host/path"))
+        assertEquals("/", NavigationPolicy.sanitizeRestorePath("/unknown/legacy-page"))
+    }
 }

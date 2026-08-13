@@ -15,4 +15,14 @@ internal object NavigationPolicy {
         val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
         return "${uri.rawPath.ifBlank { "/" }}$query$fragment"
     }
+
+    fun sanitizeRestorePath(path: String): String {
+        if (!path.startsWith("/") || path.startsWith("//")) return "/"
+        val route = path.substringBefore('?').substringBefore('#').trimEnd('/').ifEmpty { "/" }
+        val allowed = route in setOf(
+            "/", "/test", "/history", "/accounts", "/types", "/compatibility", "/services", "/theory"
+        ) || route.startsWith("/report/") || route.startsWith("/type/") ||
+            route.startsWith("/compatibility/") || route.startsWith("/services/")
+        return if (allowed) path else "/"
+    }
 }
