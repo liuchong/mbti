@@ -25,21 +25,22 @@ fn app_start(title: &str) -> String {
 }
 
 fn app_tabs(active: &str) -> String {
-    let item = |href: &str, key: &str, label: &str, icon: &str| {
+    let item = |href: &str, key: &str, label: &str, icon: &str, index: usize| {
         format!(
-            r#"<a href="{}" class="{}"><i>{}</i><span>{}</span></a>"#,
+            r#"<a href="{}" class="{}" data-native-nav-index="{}"><i>{}</i><span>{}</span></a>"#,
             href,
             if key == active { "active" } else { "" },
+            index,
             icon,
             label
         )
     };
     format!(
         r#"<nav class="native-tabbar" aria-label="App 主导航">{}{}{}{}</nav>"#,
-        item("/", "home", "首页", "⌂"),
-        item("/types", "types", "人格", "◇"),
-        item("/compatibility", "compatibility", "关系", "♡"),
-        item("/services", "services", "成长", "↗"),
+        item("/", "home", "首页", "⌂", 0),
+        item("/types", "types", "人格", "◇", 1),
+        item("/compatibility", "compatibility", "关系", "♡", 2),
+        item("/services", "services", "成长", "↗", 3),
     )
 }
 
@@ -50,7 +51,12 @@ fn app_end() -> &'static str {
   const tabs = [...document.querySelectorAll('[data-native-page]')];
   const key = `mbti-native-pane:${location.pathname}`;
   const scrollKey = index => `mbti-native-scroll:${location.pathname}:${index}`;
-  let current = Math.max(0, Math.min(Number(sessionStorage.getItem(key) || 0), panes.length - 1));
+  const requestedPane = new URL(location.href).searchParams.get('pane');
+  const storedPane = Number(sessionStorage.getItem(key) || 0);
+  let current = Math.max(0, Math.min(requestedPane === null ? storedPane : Number(requestedPane), panes.length - 1));
+  const incomingDirection = Number(sessionStorage.getItem('mbti-native-route-direction') || 0);
+  sessionStorage.removeItem('mbti-native-route-direction');
+  if (incomingDirection) document.documentElement.classList.add(incomingDirection < 0 ? 'native-enter-back' : 'native-enter-forward');
   const paneTrail = [];
   const rememberScroll = (pane, index) => sessionStorage.setItem(scrollKey(index), String(Math.round(pane.scrollTop)));
   panes.forEach((pane, index) => {
@@ -110,7 +116,15 @@ fn app_end() -> &'static str {
     if (target.origin !== location.origin || target.href === location.href) return;
     event.preventDefault();
     panes.forEach(rememberScroll);
-    document.documentElement.classList.add('native-leaving');
+    const currentNav = document.querySelector('.native-tabbar a.active[data-native-nav-index]');
+    const targetNav = link.closest('[data-native-nav-index]');
+    const currentIndex = Number(currentNav?.dataset.nativeNavIndex);
+    const targetIndex = Number(targetNav?.dataset.nativeNavIndex);
+    const direction = Number.isFinite(currentIndex) && Number.isFinite(targetIndex) && targetIndex !== currentIndex
+      ? (targetIndex > currentIndex ? 1 : -1)
+      : 1;
+    sessionStorage.setItem('mbti-native-route-direction', String(direction));
+    document.documentElement.classList.add(direction < 0 ? 'native-leaving-back' : 'native-leaving-forward');
     setTimeout(() => location.assign(target.href), 150);
   });
   addEventListener('pagehide', () => panes.forEach(rememberScroll));
@@ -277,6 +291,17 @@ fn snapshot_profile_json(snapshot: Option<&AccountSnapshot>) -> String {
     let Some(best) = &snapshot.best else {
         return "{}".to_string();
     };
+    let active_draft = snapshot
+        .drafts
+        .iter()
+        .filter(|draft| {
+            draft.question_count > best.question_count
+                && QUESTION_COUNT_OPTIONS.contains(&draft.question_count)
+        })
+        .min_by_key(|draft| draft.question_count);
+    let (draft_count, draft_step, draft_answered_count) = active_draft
+        .map(|draft| (draft.question_count, draft.step, draft.answers.len()))
+        .unwrap_or_default();
     let answers = best
         .answers
         .iter()
@@ -300,13 +325,16 @@ fn snapshot_profile_json(snapshot: Option<&AccountSnapshot>) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{version:2,accountId:{},accountName:{},kind:{},name:{},confidence:{},completedCount:{},answers:{{{}}},reportPath:{},history:[{}]}}",
+        "{{version:2,accountId:{},accountName:{},kind:{},name:{},confidence:{},completedCount:{},draftCount:{},draftStep:{},draftAnsweredCount:{},answers:{{{}}},reportPath:{},history:[{}]}}",
         escape_javascript_string(&snapshot.active.id),
         escape_javascript_string(&snapshot.active.display_name),
         escape_javascript_string(&best.kind),
         escape_javascript_string(profile_for(&best.kind).name),
         best.confidence,
         best.question_count,
+        draft_count,
+        draft_step,
+        draft_answered_count,
         answers,
         escape_javascript_string(&format!("/report/{}", best.report_id)),
         history,
@@ -338,6 +366,11 @@ pub(super) fn render_home_page(snapshot: Option<&AccountSnapshot>) -> String {
         (120, "深度辨析", "约 18 分钟", "增加边界辨析"),
         (200, "完整校准", "约 30 分钟", "压力与反向校验"),
     ];
+    let continuous_card = snapshot
+        .and_then(|value| value.best.as_ref())
+        .filter(|best| best.question_count >= CONTINUOUS_BASE_COUNT)
+        .map(|_| r#"<a id="native-continuous-card" class="native-continuous-card" href="/test?continuous=1" hidden><small>CONTINUOUS DISCOVERY</small><strong>∞</strong><div><b>持续探索</b><span>每完成一组新情境，立即更新人格画像。</span><em><strong id="native-continuous-count"></strong> 道已完成 · 题库持续更新中</em></div><i>继续 →</i></a>"#)
+        .unwrap_or_default();
     let mut body = r#"<div id="native-guest-home" class="native-home-state"><div class="native-home-hero"><small>今日探索</small><h1>更了解自己，<br>也更从容地理解他人。</h1><p>四层递进测评 · 7 点量表 · 完整报告</p></div><div class="native-home-title"><b>选择测评深度</b><a href="/history">测评记录 →</a></div><div class="native-depth-list">"#.to_string();
     for (count, name, duration, summary) in options {
         body.push_str(&format!(
@@ -348,14 +381,15 @@ pub(super) fn render_home_page(snapshot: Option<&AccountSnapshot>) -> String {
     body.push_str(&r#"</div></div>
 <div id="native-member-home" class="native-member-home" hidden>
   <a class="native-active-account" href="/accounts"><span>当前档案</span><b id="native-account-name"></b><i>切换 ›</i></a>
-  <div class="native-member-card"><img id="native-member-avatar" src="" alt=""><div><small>我的人格</small><strong id="native-member-kind"></strong><b id="native-member-name"></b><span><i id="native-member-confidence"></i> 倾向清晰度 · <i id="native-member-count"></i> 题</span></div><a id="native-member-report" href="/history">查看报告 →</a></div>
-  <div class="native-home-title"><b>继续提高测评深度</b><a href="/history">测评记录 →</a></div>
-  <div class="native-depth-list native-member-depths">
+  <div class="native-member-card"><a id="native-member-avatar-link" class="native-member-avatar-link" href="/history" aria-label="查看人格报告"><img id="native-member-avatar" src="" alt=""></a><div><small>我的人格</small><strong id="native-member-kind"></strong><b id="native-member-name"></b><span><i id="native-member-confidence"></i> 倾向清晰度 · <i id="native-member-count"></i> 题</span></div><a id="native-member-report" href="/history">查看报告 →</a></div>
+  <div class="native-home-title"><b id="native-member-path-title">继续提高测评深度</b><a href="/history">测评记录 →</a></div>
+  <div id="native-member-depths" class="native-depth-list native-member-depths">
     <a data-member-depth="40"><strong>40</strong><span><b>核心探索</b><small></small></span><i></i></a>
     <a data-member-depth="80"><strong>80</strong><span><b>稳定复核</b><small></small></span><i></i></a>
     <a data-member-depth="120"><strong>120</strong><span><b>深度辨析</b><small></small></span><i></i></a>
     <a data-member-depth="200"><strong>200</strong><span><b>完整校准</b><small></small></span><i></i></a>
   </div>
+  __CONTINUOUS_CARD__
 </div>
 <script>(()=>{
 const profile=__PROFILE__;
@@ -365,11 +399,15 @@ const completed=Number(profile.completedCount);document.getElementById('native-g
 const member=document.getElementById('native-member-home');member.hidden=false;
 document.getElementById('native-account-name').textContent=profile.accountName||'我的档案';
 const avatar=document.getElementById('native-member-avatar');avatar.src=`/assets/personality-avatars/${profile.kind.toLowerCase()}.webp`;avatar.alt=`${profile.kind} 人格化身`;
-document.getElementById('native-member-kind').textContent=profile.kind;document.getElementById('native-member-name').textContent=profile.name||'人格画像';document.getElementById('native-member-confidence').textContent=`${profile.confidence||'--'}%`;document.getElementById('native-member-count').textContent=completed;
-document.getElementById('native-member-report').href=profile.reportPath||'/history';
+document.getElementById('native-member-kind').textContent=profile.kind;document.getElementById('native-member-name').textContent=profile.name||'人格画像';const confidence=Number(profile.confidence);document.getElementById('native-member-confidence').textContent=`${Number.isFinite(confidence)?confidence:'--'}%`;document.getElementById('native-member-count').textContent=completed;
+const reportPath=profile.reportPath||'/history';const overviewPath=reportPath.startsWith('/report/')?`${reportPath}?pane=0`:reportPath;
+document.getElementById('native-member-report').href=overviewPath;document.getElementById('native-member-avatar-link').href=overviewPath;
 const next=[40,80,120,200].find(count=>count>completed);
-document.querySelectorAll('[data-member-depth]').forEach(link=>{const count=Number(link.dataset.memberDepth);const detail=link.querySelector('small');const action=link.querySelector('i');if(count<=completed){link.href=profile.reportPath||'/history';link.classList.add('done');detail.textContent=count===completed?'当前人格基线':'已被更深结果覆盖';action.textContent='✓';}else{link.href=`/test?questions=${count}&upgrade=1`;detail.textContent=`只补 ${count-completed} 道新题`;action.textContent=count===next?'升级 →':'→';if(count===next)link.classList.add('next');}});
-})()</script>"#.replace("__PROFILE__", &snapshot_profile_json(snapshot)));
+const draftCount=Number(profile.draftCount)||0;const hasDraft=draftCount>completed;
+if(hasDraft)document.getElementById('native-member-path-title').textContent='继续未完成测评';
+if(completed>=200){document.getElementById('native-member-path-title').textContent=completed>200?'持续探索进行中':'完整测评已完成';member.classList.add('complete');const card=document.getElementById('native-continuous-card');card.hidden=false;document.getElementById('native-continuous-count').textContent=completed;}
+document.querySelectorAll('[data-member-depth]').forEach(link=>{const count=Number(link.dataset.memberDepth);const detail=link.querySelector('small');const action=link.querySelector('i');if(count<=completed){link.href=overviewPath;link.classList.add('done');detail.textContent=count===completed?'当前人格基线':'已被更深结果覆盖';action.textContent='✓';}else{const isDraft=count===draftCount;const answered=Math.max(completed,Math.min(Number(profile.draftAnsweredCount)||0,count));link.href=`/test?questions=${count}&upgrade=1`;detail.textContent=isDraft?`还需补充 ${count-answered} 道新题`:`只需补充 ${count-completed} 道新题`;action.textContent=isDraft?'继续 →':count===next?'升级 →':'→';if(isDraft||count===next)link.classList.add('next');}});
+})()</script>"#.replace("__CONTINUOUS_CARD__", continuous_card).replace("__PROFILE__", &snapshot_profile_json(snapshot)));
     render_page("MBTI", "home", None, vec![AppPane::new("首页", body)])
 }
 
@@ -379,10 +417,30 @@ pub(super) fn render_history_page(snapshot: Option<&AccountSnapshot>) -> String 
         "测评记录",
         "这里只显示当前设备记录的匿名报告。重新打开不会消耗次数，也可以继续查看所有专题和导出文件。",
     );
-    body.push_str(&format!(r#"<a class="native-active-account" href="/accounts"><span>当前档案</span><b>{}</b><i>切换 ›</i></a><div id="native-user-history" class="native-history-list"></div><div id="native-user-history-empty" class="native-empty-state"><b>还没有测评记录</b><p>完成一次测评后，结果会自动保存在这里。</p><a class="native-primary" href="/test?questions=40">开始测评</a></div>
-<script>(()=>{{const profile={};const history=Array.isArray(profile.history)?profile.history:[];if(!history.length)return;const safe=value=>String(value??'').replace(/[&<>"']/g,char=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[char]));document.getElementById('native-user-history-empty').hidden=true;const list=document.getElementById('native-user-history');history.forEach(item=>{{if(!item||!item.reportPath||!/^\/report\/[a-zA-Z0-9-]+$/.test(item.reportPath)||!/^(INTJ|INTP|ENTJ|ENTP|INFJ|INFP|ENFJ|ENFP|ISTJ|ISFJ|ESTJ|ESFJ|ISTP|ISFP|ESTP|ESFP)$/.test(item.kind||''))return;const link=document.createElement('a');link.href=item.reportPath;const kind=item.kind;const date=item.completedAt?new Date(item.completedAt).toLocaleString('zh-CN',{{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}}):'本机保存';link.innerHTML=`<span class="native-avatar-thumb"><img src="/assets/personality-avatars/${{kind.toLowerCase()}}.webp" alt=""><b>${{safe(kind)}}</b></span><div><b>${{safe(kind)}} · ${{safe(item.name||'人格报告')}}</b><small>${{safe(item.completedCount||'--')}} 题 · 置信度 ${{safe(item.confidence||'--')}}%</small><time>${{safe(date)}} · SQLite 保存</time></div><i>→</i>`;list.appendChild(link);}});}})()</script>"#,
-        escape_html(snapshot.map(|value| value.active.display_name.as_str()).unwrap_or("我的档案")),
-        snapshot_profile_json(snapshot)));
+    body.push_str(&format!(r#"<a class="native-active-account" href="/accounts"><span>当前档案</span><b>{}</b><i>切换 ›</i></a><div class="native-history-list">"#,
+        escape_html(snapshot.map(|value| value.active.display_name.as_str()).unwrap_or("我的档案"))));
+    let assessments = snapshot
+        .map(|value| value.assessments.as_slice())
+        .unwrap_or_default();
+    for item in assessments {
+        let profile = profile_for(&item.kind);
+        body.push_str(&format!(
+            r#"<a href="/report/{}?pane=0"><span class="native-avatar-thumb">{}<b>{}</b></span><div><b>{} · {}</b><small>{} 题 · 倾向清晰度 {}%</small><time>本机 SQLite 保存 · 点击查看完整报告</time></div><i>→</i></a>"#,
+            escape_html(&item.report_id),
+            avatar_image(&item.kind, "native-history-avatar"),
+            escape_html(&item.kind),
+            escape_html(&item.kind),
+            escape_html(profile.name),
+            item.question_count,
+            item.confidence,
+        ));
+    }
+    body.push_str("</div>");
+    if assessments.is_empty() {
+        body.push_str(r#"<div class="native-empty-state"><b>还没有测评记录</b><p>完成首次测评后，结果会自动保存在当前档案。</p><a class="native-primary" href="/test?questions=40">开始首次测评</a></div>"#);
+    } else {
+        body.push_str(r#"<div class="native-history-next"><div><b>建立新的观察记录</b><p>再次测评会保留为独立记录，便于比较不同阶段的倾向变化。</p></div><a class="native-primary" href="/test?questions=40&restart=1">开始新的测评</a></div>"#);
+    }
     render_page(
         "测评记录",
         "home",
@@ -654,15 +712,15 @@ pub(super) fn render_compatibility_landing() -> String {
 
 fn score_rows(scores: CompatibilityScores) -> String {
     let mut html = "<div class=\"native-score-list\">".to_string();
-    for (label, value) in [
-        ("沟通理解", scores.conversation),
-        ("价值观协同", scores.values),
-        ("日常节奏", scores.daily),
-        ("能力互补", scores.complement),
-        ("冲突修复", scores.repair),
+    for (label, value, focus) in [
+        ("沟通理解", scores.conversation, "pair-conversation"),
+        ("价值观协同", scores.values, "pair-values"),
+        ("日常节奏", scores.daily, "pair-daily"),
+        ("能力互补", scores.complement, "pair-complement"),
+        ("冲突修复", scores.repair, "pair-repair"),
     ] {
         html.push_str(&format!(
-            "<button type=\"button\" data-native-open=\"2\" aria-label=\"查看{label}解释\"><div><b>{label}</b><strong>{value} <small>解释 ›</small></strong></div><i><span style=\"width:{value}%\"></span></i></button>"
+            "<button type=\"button\" data-native-open=\"2\" data-native-focus=\"{focus}\" aria-label=\"查看{label}解释\"><div><b>{label}</b><strong>{value} <small>解释 ›</small></strong></div><i><span style=\"width:{value}%\"></span></i></button>"
         ));
     }
     html.push_str("</div>");
@@ -695,11 +753,11 @@ pub(super) fn render_compatibility_page(left: &str, right: &str) -> String {
         score_rows(scores)
     );
     let notes = [
-        ("沟通", conversation_note(left, right)),
-        ("价值观", value_note(left, right)),
-        ("日常", daily_note(left, right)),
-        ("互补", complement_note(left, right)),
-        ("修复", repair_note(left, right)),
+        ("pair-conversation", "沟通", conversation_note(left, right)),
+        ("pair-values", "价值观", value_note(left, right)),
+        ("pair-daily", "日常", daily_note(left, right)),
+        ("pair-complement", "互补", complement_note(left, right)),
+        ("pair-repair", "修复", repair_note(left, right)),
     ];
     let mut scenarios = app_heading(
         "CONTEXT",
@@ -707,9 +765,10 @@ pub(super) fn render_compatibility_page(left: &str, right: &str) -> String {
         "同一组人格在爱情、朋友、工作和共同生活中会呈现不同侧面。",
     );
     scenarios.push_str("<div class=\"native-reading-list\">");
-    for (title, body) in notes {
+    for (focus, title, body) in notes {
         scenarios.push_str(&format!(
-            "<article><h2>{}</h2><p>{}</p></article>",
+            "<article id=\"{}\"><h2>{}</h2><p>{}</p></article>",
+            focus,
             title,
             escape_html(&body)
         ));
@@ -828,6 +887,43 @@ fn native_service_cards(active: &str) -> Vec<(&'static str, &'static str)> {
 pub(super) fn render_services_page(active: Option<&str>) -> String {
     let key = active.unwrap_or("");
     let title = service_title(if key.is_empty() { "overview" } else { key });
+    let (observe, action, evidence, related_href, related_label) = match key {
+        "career" => (
+            "记录最近三次高投入与三次高消耗任务，区分任务内容、协作密度、反馈周期和自主度。",
+            "选择一个真实岗位，把职位名称拆成每周实际任务，再做一次低成本访谈或试做。",
+            "用作品、反馈、完成质量和能量变化验证判断，不只依赖“适合/不适合”的感觉。",
+            "/types",
+            "按人格查看职业专题",
+        ),
+        "learning" => (
+            "记录理解最快的材料形式、可持续专注时长，以及最容易中断的触发点。",
+            "为当前学习目标设计一次输入—输出—反馈闭环，并把任务切成一周内可完成的实验。",
+            "比较复述准确度、迁移应用、完成速度和一周后的保留率，持续调整方法。",
+            "/types",
+            "按人格查看学习专题",
+        ),
+        "relationships" => (
+            "把一次分歧拆成事实、解释、感受、需要和请求，先看信息在哪一步发生偏差。",
+            "只选择一个可讨论的问题，用对方能接住的表达方式提出具体、可回应的请求。",
+            "观察理解是否更准确、边界是否更清楚、冲突后是否更容易重新合作。",
+            "/compatibility",
+            "进入人格关系配对",
+        ),
+        "growth" => (
+            "识别自然偏好、优势过度使用和压力反应，找到最常重复的一种行为模式。",
+            "把目标缩成一个可在七天内重复的微行为，并提前设计触发条件与失败后的恢复动作。",
+            "用实际次数、阻力、结果和主观能量复盘，而不是只判断自己有没有意志力。",
+            "/history",
+            "从已有报告开始复盘",
+        ),
+        _ => (
+            "先选一个真实困扰，区分人格偏好、已形成的能力、当前环境和现实约束。",
+            "从职业、学习、关系或成长中只选一条路线，完成一个低成本、可逆的小实验。",
+            "保留行为记录和外部反馈，让结论随证据更新，而不是被四个字母固定。",
+            "/test?questions=40",
+            "建立首次人格基线",
+        ),
+    };
     let overview = format!(
         "{}<div class=\"native-visual\"><b>4</b><span>条个人发展路线</span></div>",
         app_heading(
@@ -841,9 +937,14 @@ pub(super) fn render_services_page(active: Option<&str>) -> String {
         panes.push(AppPane::new(
             card_title,
             format!(
-                "{}<div class=\"native-reading\"><p>{}</p><a class=\"native-primary\" href=\"/types\">选择人格开始</a></div>",
+                "{}<div class=\"native-reading-list native-consulting-guide\"><article><h2>这项分析解决什么</h2><p>{}</p></article><article><h2>先观察</h2><p>{}</p></article><article><h2>下一步行动</h2><p>{}</p></article><article><h2>怎样验证有效</h2><p>{}</p></article></div><a class=\"native-primary\" href=\"{}\">{}</a>",
                 app_heading("CONSULTING MODULE", card_title, "一个屏幕只处理一个具体问题。"),
-                escape_html(body)
+                escape_html(body),
+                escape_html(observe),
+                escape_html(action),
+                escape_html(evidence),
+                related_href,
+                related_label,
             ),
         ));
     }
@@ -998,6 +1099,12 @@ pub(super) fn render_report_page(
         overview.push_str(&format!("<form method=\"post\" action=\"/export.pdf\">{hidden}<button>导出 PDF</button></form><form method=\"post\" action=\"/export.docx\">{hidden}<button>导出 Word</button></form>"));
     }
     overview.push_str("</div>");
+    if answers.len() >= CONTINUOUS_BASE_COUNT {
+        overview.push_str(&format!(
+            "<a class=\"native-report-continuous\" href=\"/test?continuous=1\"><b>∞ 持续探索</b><span>已累计 {} 道 · 题库持续更新中</span><i>继续更新画像 →</i></a>",
+            answers.len()
+        ));
+    }
 
     let mut deep = app_heading(
         "DEEP PROFILE",
@@ -1120,13 +1227,60 @@ pub(super) fn render_test_page(
 ) -> String {
     let question_count = normalize_question_count(Some(question_count));
     let questions = staged_questions_for_count(question_count);
+    render_test_session(question_count, questions, snapshot, false)
+}
+
+pub(super) fn render_continuous_test_page(snapshot: Option<&AccountSnapshot>) -> Option<String> {
+    let best = snapshot?.best.as_ref()?;
+    if best.question_count < CONTINUOUS_BASE_COUNT {
+        return None;
+    }
+    let start = best.question_count;
+    Some(render_test_session(
+        start + CONTINUOUS_BATCH_SIZE,
+        continuous_questions(start),
+        snapshot,
+        true,
+    ))
+}
+
+fn render_test_session(
+    question_count: usize,
+    questions: Vec<StagedQuestion>,
+    snapshot: Option<&AccountSnapshot>,
+    continuous: bool,
+) -> String {
+    let stage_kicker = if continuous {
+        "持续题库"
+    } else {
+        "阶段 1"
+    };
+    let stage_name = if continuous {
+        "持续探索"
+    } else {
+        "核心偏好"
+    };
+    let form_action = if continuous {
+        "/report?continuous=1"
+    } else {
+        "/report"
+    };
+    let hidden_mode = if continuous {
+        r#"<input type="hidden" name="continuous" value="1">"#
+    } else {
+        ""
+    };
     let mut html = format!(
         r#"<!doctype html><html lang="zh-CN" class="app-native"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>MBTI 测评</title><link rel="stylesheet" href="/assets/app-native.css"></head><body class="native-assessment">
-<header class="assessment-top"><a href="/" aria-label="退出测评">←</a><div><small id="assessment-stage-kicker">阶段 1</small><b id="assessment-stage-name">核心偏好</b></div><strong><span id="assessment-current">1</span> / {}</strong></header>
+<header class="assessment-top"><a href="/" aria-label="退出测评">←</a><div><small id="assessment-stage-kicker">{}</small><b id="assessment-stage-name">{}</b></div><strong><span><i id="assessment-current">1</i> / {}</span><small id="assessment-percent">0%</small></strong></header>
 <div class="assessment-progress"><span id="assessment-progress-bar"></span></div><div class="native-assessment-memory" id="native-assessment-memory" hidden></div>
-<form id="native-test" class="assessment-form" method="post" action="/report" data-count="{}">"#,
+<form id="native-test" class="assessment-form" method="post" action="{}" data-count="{}">{}"#,
+        stage_kicker,
+        stage_name,
         questions.len(),
-        question_count
+        form_action,
+        question_count,
+        hidden_mode,
     );
     for (index, staged) in questions.iter().enumerate() {
         let question = &staged.question;
@@ -1159,11 +1313,13 @@ pub(super) fn render_test_page(
   const next = document.getElementById('assessment-next');
   const submit = document.getElementById('assessment-submit');
   const currentLabel = document.getElementById('assessment-current');
+  const percentLabel = document.getElementById('assessment-percent');
   const progress = document.getElementById('assessment-progress-bar');
   const stageName = document.getElementById('assessment-stage-name');
   const stageKicker = document.getElementById('assessment-stage-kicker');
   const status = document.getElementById('assessment-status');
   const memoryNote = document.getElementById('native-assessment-memory');
+  const continuous = __CONTINUOUS__;
   const profile = __PROFILE__;
   const serverDraft = __DRAFT__;
   const requestUrl = new URL(location.href);
@@ -1173,7 +1329,7 @@ pub(super) fn render_test_page(
     history.replaceState(null, '', requestUrl.pathname + requestUrl.search + requestUrl.hash);
   }
   const saved = freshStart ? {} : serverDraft;
-  const inheritedAnswers = freshStart ? {} : (profile.answers || {});
+  const inheritedAnswers = freshStart || continuous ? {} : (profile.answers || {});
   const restoredAnswers = {...inheritedAnswers, ...(saved.answers || {})};
   Object.entries(restoredAnswers).forEach(([name, value]) => {
     const input = form.querySelector(`input[name="${name}"][value="${value}"]`);
@@ -1189,12 +1345,17 @@ pub(super) fn render_test_page(
     if (index !== undefined) answeredQuestions.add(index);
   });
   const reusedCount = questions.filter(question => question.querySelector('input:checked')).length;
-  const upgradeMode = requestUrl.searchParams.get('upgrade') === '1' && reusedCount > 0;
+  const upgradeMode = !continuous && requestUrl.searchParams.get('upgrade') === '1' && reusedCount > 0;
   const firstMissing = questions.findIndex(question => !question.querySelector('input:checked'));
   let current = upgradeMode && firstMissing >= 0 ? firstMissing : Math.max(0, Math.min(Number(saved.step) || 0, questions.length - 1));
   if (upgradeMode && reusedCount < questions.length) {
     memoryNote.hidden = false;
     memoryNote.textContent = `已复用 ${reusedCount} 题 · 本次补充 ${questions.length - reusedCount} 题`;
+  }
+  if (continuous) {
+    memoryNote.hidden = false;
+    memoryNote.textContent = '持续探索 · 完成本轮后立即更新人格画像';
+    submit.textContent = '更新画像';
   }
   const answers = () => Object.fromEntries([...form.querySelectorAll('input:checked')].map(input => [input.name, input.value]));
   const selected = () => Boolean(questions[current].querySelector('input:checked'));
@@ -1203,6 +1364,7 @@ pub(super) fn render_test_page(
     clearTimeout(persistTimer);
     persistTimer = window.setTimeout(() => {
       const payload = new URLSearchParams({question_count:form.dataset.count,step:String(current)});
+      if (continuous) payload.set('continuous', '1');
       Object.entries(answers()).forEach(([name,value]) => payload.set(name,value));
       fetch('/api/draft',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:payload.toString(),keepalive:true}).catch(()=>{});
     }, 120);
@@ -1218,7 +1380,10 @@ pub(super) fn render_test_page(
     });
     const question = questions[current];
     currentLabel.textContent = current + 1;
-    progress.style.width = `${(current + 1) / questions.length * 100}%`;
+    const answeredCount = questions.filter(item => item.querySelector('input:checked')).length;
+    const completedPercent = Math.round(answeredCount / questions.length * 100);
+    progress.style.width = `${completedPercent}%`;
+    percentLabel.textContent = `${completedPercent}%`;
     stageName.textContent = question.dataset.stageName;
     const stageNumber = [...new Set(questions.map(item => item.dataset.stage))].indexOf(question.dataset.stage) + 1;
     stageKicker.textContent = `阶段 ${stageNumber}`;
@@ -1257,12 +1422,13 @@ pub(super) fn render_test_page(
     }
     persist();
     submit.disabled = true;
-    submit.textContent = '正在生成报告…';
-    status.textContent = '答案已保存，正在生成报告';
+    submit.textContent = continuous ? '正在更新画像…' : '正在生成报告…';
+    status.textContent = continuous ? '答案已保存，正在更新人格画像' : '答案已保存，正在生成报告';
   });
   show(current);
 })();
 </script></body></html>"#
+        .replace("__CONTINUOUS__", if continuous { "true" } else { "false" })
         .replace("__PROFILE__", &snapshot_profile_json(snapshot))
         .replace("__DRAFT__", &snapshot_draft_json(snapshot, question_count)));
     html
@@ -1353,7 +1519,12 @@ button, select { font: inherit; }
 .native-window.back { animation: native-back .21s cubic-bezier(.2,.75,.25,1) both; }
 @keyframes native-forward { from { opacity:0; transform:translateX(26px); } to { opacity:1; transform:none; } }
 @keyframes native-back { from { opacity:0; transform:translateX(-26px); } to { opacity:1; transform:none; } }
-.native-leaving .native-main { opacity: 0; transform: translateX(-20px); transition: .15s ease; }
+.native-leaving-forward .native-main { opacity:0; transform:translateX(-20px); transition:.15s ease; }
+.native-leaving-back .native-main { opacity:0; transform:translateX(20px); transition:.15s ease; }
+.native-enter-forward .native-main { animation:native-route-enter-forward .2s cubic-bezier(.2,.75,.25,1) both; }
+.native-enter-back .native-main { animation:native-route-enter-back .2s cubic-bezier(.2,.75,.25,1) both; }
+@keyframes native-route-enter-forward { from { opacity:0; transform:translateX(20px); } to { opacity:1; transform:none; } }
+@keyframes native-route-enter-back { from { opacity:0; transform:translateX(-20px); } to { opacity:1; transform:none; } }
 .native-tabbar {
   min-width: 0;
   display: grid;
@@ -1385,17 +1556,19 @@ button, select { font: inherit; }
 .native-window:has(.native-home-hero) { display:flex; flex-direction:column; padding:12px 14px 9px; overflow:hidden; }
 .native-home-state,.native-member-home { min-height:0; height:100%; display:flex; flex-direction:column; }.native-home-state[hidden],.native-member-home[hidden] { display:none; }
 .native-depth-list { min-height:0; flex:1 1 auto; display:grid; grid-template-rows:repeat(4,minmax(0,1fr)); border-top:1px solid var(--line); }
-.native-depth-list a { min-height:0; display:grid; grid-template-columns:48px minmax(0,1fr) 20px; gap:10px; align-items:center; padding:6px 4px; border-bottom:1px solid var(--line); }
+.native-depth-list a { min-height:0; display:grid; grid-template-columns:48px minmax(0,1fr) auto; gap:10px; align-items:center; padding:6px 4px; border-bottom:1px solid var(--line); }
 .native-depth-list > a > strong { color:var(--teal-dark); font-size:1.55rem; }
 .native-depth-list > a > span { display:grid; gap:3px; }
 .native-depth-list b { font-size:13px; }
 .native-depth-list small { color:var(--muted); font-size:9px; }
-.native-depth-list i { color:var(--teal-dark); font-style:normal; font-weight:900; }
+.native-depth-list i { min-width:max-content; color:var(--teal-dark); font-style:normal; font-weight:900; white-space:nowrap; }
 .native-member-card { flex:0 0 174px; display:grid; grid-template-columns:128px minmax(0,1fr); grid-template-rows:minmax(0,1fr) 36px; gap:0 12px; overflow:hidden; background:#e8f4f1; }
-.native-member-card > img { grid-row:1 / 3; width:128px; height:174px; object-fit:cover; object-position:center 35%; }
+.native-member-avatar-link { grid-row:1 / 3; width:128px; height:174px; display:block!important; padding:0!important; overflow:hidden; border:0!important; }
+.native-member-avatar-link > img { width:100%; height:100%; object-fit:cover; object-position:center 35%; transition:transform .18s ease; }
+.native-member-avatar-link:active > img { transform:scale(.98); }
 .native-member-card > div { min-width:0; display:grid; align-content:center; gap:3px; padding:10px 10px 4px 0; }
 .native-member-card small { color:var(--teal-dark); font-size:9px; font-weight:900; letter-spacing:.08em; }.native-member-card strong { font-size:1.8rem; line-height:1; }.native-member-card b { overflow:hidden; font-size:12px; text-overflow:ellipsis; white-space:nowrap; }.native-member-card span { color:var(--muted); font-size:9px; }.native-member-card span i { color:var(--teal-dark); font-style:normal; font-weight:900; }
-.native-member-card > a { display:flex; align-items:center; align-self:stretch; padding-right:10px; border-top:1px solid #c8ddd8; color:var(--teal-dark); font-size:10px; font-weight:900; }
+.native-member-card > a:not(.native-member-avatar-link) { display:flex; align-items:center; align-self:stretch; padding-right:10px; border-top:1px solid #c8ddd8; color:var(--teal-dark); font-size:10px; font-weight:900; }
 .native-account-entry { width:34px; height:34px; display:grid; place-items:center; border:1px solid #c9ddd8; border-radius:50%; color:var(--teal-dark); background:#e8f4f1; font-size:18px; font-weight:900; }
 .native-active-account { flex:0 0 38px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:8px; align-items:center; padding:7px 10px; border-bottom:1px solid #c9ddd8; color:#315f59; background:#edf7f4; }
 .native-active-account span,.native-active-account i { font-size:9px; font-style:normal; }.native-active-account b { overflow:hidden; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
@@ -1407,6 +1580,8 @@ button, select { font: inherit; }
 .native-create-account { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:end; margin-top:22px; padding:15px; background:#f2f0f8; }.native-create-account label { display:grid; gap:5px; }.native-create-account label b { font-size:13px; }.native-create-account label span { color:var(--muted); font-size:9px; }.native-create-account input { width:100%; }.native-create-account .native-primary { margin:0; color:#fff; background:var(--teal); }
 .native-storage-note { margin-top:14px; padding:13px 15px; border-left:3px solid var(--violet); background:#f7f6fb; }.native-storage-note b { font-size:11px; }.native-storage-note p { margin:5px 0 0; color:var(--muted); font-size:9px; line-height:1.5; }
 .native-member-depths a.done { opacity:.66; }.native-member-depths a.next { margin-inline:-4px; padding-inline:8px; background:#f1eefa; box-shadow:inset 3px 0 #7656a6; }
+.native-continuous-card { min-height:0; flex:0 0 116px; display:grid; grid-template-columns:44px minmax(0,1fr) auto; grid-template-rows:auto minmax(0,1fr); gap:4px 10px; align-items:center; padding:11px 14px; border-left:4px solid var(--violet); background:linear-gradient(135deg,#edf7f4,#f2eef9); }
+.native-continuous-card[hidden] { display:none; }.native-continuous-card > small { grid-column:1 / -1; align-self:end; color:#68509a; font-size:8px; font-weight:900; letter-spacing:.1em; }.native-continuous-card > strong { color:var(--teal-dark); font-size:2.35rem; line-height:1; }.native-continuous-card > div { min-width:0; display:grid; gap:2px; }.native-continuous-card b { font-size:15px; }.native-continuous-card span { overflow:hidden; color:var(--muted); font-size:9px; line-height:1.35; text-overflow:ellipsis; white-space:nowrap; }.native-continuous-card em { color:#68509a; font-size:8px; font-style:normal; font-weight:850; }.native-continuous-card em strong { font-size:13px; }.native-continuous-card > i { min-width:max-content; color:var(--teal-dark); font-size:10px; font-style:normal; font-weight:900; white-space:nowrap; }
 .native-visual { min-height:190px; display:grid; place-content:center; margin-top:18px; border-left:5px solid var(--teal); background:linear-gradient(120deg,#e7f4f1,#f1edfb); text-align:center; }
 .native-visual b { color:var(--teal-dark); font-size:4.35rem; line-height:1; }
 .native-visual span { margin-top:10px; color:var(--muted); font-weight:800; }
@@ -1431,6 +1606,7 @@ button, select { font: inherit; }
 .native-history-bar a,.native-report-tools > button,.native-report-tools > a { min-width:34px; min-height:30px; display:grid; place-items:center; padding:5px 8px; border:1px solid #ccddd9; border-radius:7px; color:var(--teal-dark); background:#fff; font-size:10px; font-weight:900; }
 .native-history-bar span { color:var(--muted); font-size:10px; text-align:right; }.native-report-tools > button { font-size:19px; line-height:1; }.native-report-tools > span { min-width:0; display:grid; line-height:1.1; }.native-report-tools > span b { font-size:11px; }.native-report-tools > span small { margin-top:3px; overflow:hidden; color:var(--muted); font-size:8px; text-overflow:ellipsis; white-space:nowrap; }
 .native-empty-state { min-height:calc(100% - 110px); display:grid; place-content:center; justify-items:center; text-align:center; }.native-empty-state > b { font-size:18px; }.native-empty-state > p { max-width:260px; color:var(--muted); font-size:12px; line-height:1.6; }.native-history-list { border-top:1px solid var(--line); }.native-history-list > a { min-height:82px; display:grid; grid-template-columns:68px minmax(0,1fr) 18px; gap:11px; align-items:center; border-bottom:1px solid var(--line); }.native-history-list > a > div { min-width:0; display:grid; gap:3px; }.native-history-list > a > div > b { font-size:13px; }.native-history-list small,.native-history-list time { color:var(--muted); font-size:9px; font-style:normal; }.native-history-list i { color:var(--teal-dark); font-style:normal; }
+.native-history-next { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; margin-top:16px; padding:13px 14px; border-left:3px solid var(--violet); background:#f5f2fa; }.native-history-next > div { min-width:0; }.native-history-next b { font-size:12px; }.native-history-next p { margin:4px 0 0; color:var(--muted); font-size:9px; line-height:1.45; }.native-history-next .native-primary { min-height:38px; margin:0; padding:8px 12px; font-size:10px; white-space:nowrap; }
 .native-type-hero { min-height:225px; display:grid; grid-template-columns:minmax(0,46%) minmax(0,54%); align-items:center; overflow:hidden; border-left:5px solid var(--teal); background:#e8f4f1; }
 .native-type-hero.analyst { border-color:#8059a5; background:#f2ecf7; }.native-type-hero.diplomat { border-color:#318b5e; background:#eaf5ee; }.native-type-hero.sentinel { border-color:#397e9b; background:#e9f2f6; }.native-type-hero.explorer { border-color:#bd8a29; background:#fbf3e2; }
 .native-type-hero > img { width:100%; height:100%; max-width:100%; object-fit:cover; object-position:center; }
@@ -1445,10 +1621,11 @@ blockquote { margin:15px 0 0; padding:13px 14px; border-left:3px solid var(--vio
 .native-score-list article,.native-score-list button,.native-dimension-list article,.native-dimension-list button { width:100%; padding:13px 3px; border:0; border-bottom:1px solid var(--line); color:inherit; background:transparent; text-align:left; }.native-score-list :is(article,button) > div,.native-dimension-list :is(article,button) > div { display:flex; justify-content:space-between; align-items:center; }.native-score-list strong,.native-dimension-list strong { color:var(--teal-dark); }.native-score-list i,.native-dimension-list i { height:5px; display:block; margin-top:9px; overflow:hidden; background:#e9eeec; }.native-score-list i span,.native-dimension-list i span { height:100%; display:block; background:linear-gradient(90deg,var(--teal),var(--violet)); }.native-metric-link { cursor:pointer; }.native-metric-link strong { display:flex; gap:6px; align-items:center; }.native-metric-link strong small { color:var(--muted); font-size:8px; font-weight:750; }
 .native-result-hero { min-height:166px; display:grid; grid-template-columns:108px minmax(0,1fr) 56px; gap:10px; align-items:center; overflow:hidden; padding:12px 12px 8px 4px; background:#e8f4f1; }.native-result-avatar { width:100%; max-width:100%; aspect-ratio:1; object-fit:cover; }.native-result-hero div { min-width:0; display:grid; gap:3px; }.native-result-hero small { color:var(--teal-dark); font-size:9px; font-weight:900; }.native-result-hero strong { font-size:2rem; }.native-result-hero span { color:var(--muted); font-size:10px; }.native-confidence { width:54px; height:54px; display:grid; place-content:center; gap:1px; padding:0; border:0; color:#fff; background:var(--teal); font-style:normal; }.native-confidence b { font-size:1rem; }.native-confidence small { color:rgba(255,255,255,.82); font-size:7px; }.native-avatar-story { margin:10px 0 7px; color:#52605e; font-size:10px; line-height:1.5; }.native-saved-note { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; padding:8px 10px; color:#29675e; background:#e8f4f1; font-size:9px; font-weight:800; }.native-saved-note a { color:var(--teal-dark); font-weight:900; }.native-dimension-explanations article { scroll-margin-top:8px; }.native-dimension-explanations article > strong { display:block; margin-bottom:7px; color:var(--teal-dark); font-size:11px; }.native-dimension-explanations article > small { display:block; margin-top:8px; color:#7b8582; font-size:9px; line-height:1.5; }
 .native-export-row { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:14px; }.native-export-row a,.native-export-row button { min-height:42px; display:grid; place-items:center; border:1px solid #bfd6d1; border-radius:8px; color:var(--teal-dark); background:#eef7f4; font-weight:850; }.native-export-row form { margin:0; }
+.native-report-continuous { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 10px; align-items:center; margin-top:10px; padding:12px 14px; border-left:3px solid var(--violet); background:#f2eef9; }.native-report-continuous b { font-size:13px; }.native-report-continuous span { grid-column:1; color:var(--muted); font-size:9px; }.native-report-continuous i { grid-column:2; grid-row:1 / 3; color:var(--teal-dark); font-size:9px; font-style:normal; font-weight:900; }
 .native-subtitle { margin:19px 0 9px; font-size:15px; }.native-note { color:var(--muted); font-size:10px; line-height:1.5; }
 
 body.native-assessment { grid-template-rows:58px 4px minmax(0,1fr); background:#fff; }
-.assessment-top { display:grid; grid-template-columns:52px minmax(0,1fr) 64px; align-items:center; padding:7px 12px; border-bottom:1px solid var(--line); }.assessment-top > a { font-size:22px; }.assessment-top > div { display:grid; justify-items:center; line-height:1.1; }.assessment-top small { color:var(--teal-dark); font-size:9px; font-weight:900; }.assessment-top b { margin-top:4px; font-size:13px; }.assessment-top > strong { justify-self:end; font-size:11px; }.assessment-top > strong span { font-size:18px; }
+.assessment-top { display:grid; grid-template-columns:52px minmax(0,1fr) 70px; align-items:center; padding:7px 12px; border-bottom:1px solid var(--line); }.assessment-top > a { font-size:22px; }.assessment-top > div { display:grid; justify-items:center; line-height:1.1; }.assessment-top small { color:var(--teal-dark); font-size:9px; font-weight:900; }.assessment-top b { margin-top:4px; font-size:13px; }.assessment-top > strong { justify-self:end; display:grid; justify-items:end; gap:1px; font-size:11px; line-height:1; }.assessment-top > strong span { font-size:15px; }.assessment-top > strong i { font-size:18px; font-style:normal; }.assessment-top > strong small { font-size:8px; }
 .assessment-progress { overflow:hidden; background:#e9eeec; }.assessment-progress span { height:100%; display:block; width:0; background:linear-gradient(90deg,var(--teal),var(--violet)); transition:width .2s; }
 .native-assessment-memory { position:absolute; z-index:3; top:55px; left:50%; max-width:calc(100% - 28px); padding:5px 10px; color:#29675e; background:#e8f4f1; border:1px solid #c9dfda; font-size:9px; font-weight:850; transform:translateX(-50%); white-space:nowrap; }
 .assessment-form { min-height:0; display:grid; grid-template-rows:minmax(0,1fr) 62px; overflow:hidden; }.native-question { min-width:0; min-height:0; margin:0; padding:16px; overflow-y:auto; border:0; background:#fff; }.native-question[hidden] { display:none; }.native-question.forward { animation:native-forward .2s both; }.native-question.back { animation:native-back .2s both; }
@@ -1457,5 +1634,175 @@ body.native-assessment { grid-template-rows:58px 4px minmax(0,1fr); background:#
 .native-scale { display:grid; grid-template-columns:repeat(7,1fr); margin-top:15px; }.native-scale .dot-option { min-width:0; display:grid; place-items:center; }.native-scale input { position:absolute; opacity:0; }.native-scale .dot-option span { width:24px; height:24px; display:grid; place-items:center; border:2px solid #aebbb7; border-radius:50%; color:transparent; font-size:0; }.native-scale .strong span { width:31px; height:31px; }.native-scale .medium span { width:27px; height:27px; }.native-scale .left span { border-color:var(--teal); }.native-scale .right span { border-color:var(--violet); }.native-scale input:checked + span { border-width:7px; background:#fff; }.native-scale small { display:none; }.native-scale-caption { display:grid; grid-template-columns:1fr 1fr 1fr; margin-top:6px; color:var(--muted); font-size:8px; }.native-scale-caption span:nth-child(2){text-align:center}.native-scale-caption span:last-child{text-align:right}
 .assessment-actions { display:grid; grid-template-columns:82px minmax(0,1fr) 96px; gap:7px; align-items:center; padding:8px 10px; border-top:1px solid var(--line); background:#fff; }.assessment-actions button { min-height:42px; border:1px solid var(--line); border-radius:8px; color:var(--ink); background:#f6f8f6; font-size:11px; font-weight:850; }.assessment-actions button.primary { border:0; color:#fff; background:var(--teal); }.assessment-actions button:disabled { opacity:.35; }.assessment-actions p { overflow:hidden; margin:0; color:var(--muted); font-size:9px; text-align:center; text-overflow:ellipsis; white-space:nowrap; }
 @media (max-height:650px) { .native-home-hero { flex-basis:118px; padding:12px 16px; }.native-home-hero h1 { margin:6px 0; font-size:1.45rem; }.native-home-title { flex-basis:39px; }.native-window { padding-block:12px; }.native-question { padding-block:10px; }.native-poles { margin-top:9px; }.native-poles article { min-height:52px; padding:7px 9px; }.native-scale { margin-top:9px; } }
+@media (min-width:720px) {
+  body:not(.native-assessment) {
+    grid-template-columns:92px minmax(0,1fr);
+    grid-template-rows:68px minmax(0,1fr);
+    background:#edf2f0;
+  }
+  .native-topbar {
+    grid-column:1 / -1;
+    grid-row:1;
+    padding:9px 26px;
+    background:#fbfcfb;
+  }
+  .native-brand { gap:11px; }
+  .native-brand img { width:40px; height:40px; }
+  .native-brand b { font-size:18px; }
+  .native-brand small { font-size:10px; }
+  .native-info { width:38px; height:38px; border-radius:10px; }
+  .native-main {
+    grid-column:2;
+    grid-row:2;
+    padding:18px 22px 22px;
+  }
+  .native-tabbar {
+    grid-column:1;
+    grid-row:2;
+    grid-template-columns:1fr;
+    grid-template-rows:repeat(4,minmax(0,1fr));
+    padding:14px 8px;
+    border-top:0;
+    border-right:1px solid var(--line);
+    background:#f8faf9;
+  }
+  .native-tabbar a {
+    grid-template-rows:34px auto;
+    align-content:center;
+    gap:6px;
+    padding:10px 4px;
+    border-radius:10px;
+  }
+  .native-tabbar i { font-size:25px; }
+  .native-tabbar span { font-size:11px; }
+  .native-tabbar a.active { background:#e5f1ee; }
+  .native-tabbar a.active:before { top:14px; bottom:14px; left:-8px; width:4px; height:auto; }
+  .native-deck {
+    border:1px solid #d3dfdc;
+    border-radius:12px;
+    background:#fff;
+    box-shadow:0 1px 2px rgba(31,38,51,.06);
+  }
+  .native-window { padding:26px 30px; }
+  .native-window-head h1 { font-size:clamp(2rem,4vw,2.65rem); }
+  .native-window:has(.native-home-hero) { padding:18px; }
+  .native-home-state {
+    display:grid;
+    grid-template-columns:minmax(250px,.82fr) minmax(340px,1.18fr);
+    grid-template-rows:64px minmax(0,1fr);
+    column-gap:20px;
+  }
+  .native-home-hero {
+    grid-column:1;
+    grid-row:1 / 3;
+    display:flex;
+    flex:none;
+    flex-direction:column;
+    justify-content:center;
+    padding:30px;
+    border-left-width:5px;
+  }
+  .native-home-hero h1 { margin:12px 0 14px; font-size:2rem; }
+  .native-home-hero p { max-width:260px; font-size:12px; line-height:1.6; }
+  .native-home-title {
+    grid-column:2;
+    grid-row:1;
+    flex:none;
+    padding:8px 4px 12px;
+  }
+  .native-home-title b { font-size:18px; }
+  .native-home-title span,.native-home-title a { font-size:10px; }
+  .native-depth-list {
+    grid-column:2;
+    grid-row:2;
+    grid-template-rows:repeat(4,minmax(0,1fr));
+  }
+  .native-depth-list a {
+    grid-template-columns:64px minmax(0,1fr) auto;
+    gap:14px;
+    padding:10px 8px;
+  }
+  .native-depth-list > a > strong { font-size:2rem; }
+  .native-depth-list b { font-size:15px; }
+  .native-depth-list small { font-size:10px; }
+  .native-member-home {
+    display:grid;
+    grid-template-columns:minmax(250px,.82fr) minmax(340px,1.18fr);
+    grid-template-rows:42px 58px minmax(0,1fr);
+    column-gap:20px;
+  }
+  .native-member-home.complete { grid-template-rows:42px 58px minmax(0,1fr) 116px; }
+  .native-active-account { grid-column:1 / -1; grid-row:1; }
+  .native-member-card {
+    grid-column:1;
+    grid-row:2 / 4;
+    height:100%;
+    grid-template-columns:1fr;
+    grid-template-rows:minmax(0,1fr) auto 44px;
+  }
+  .native-member-home.complete .native-member-card { grid-row:2 / 5; }
+  .native-member-avatar-link { grid-column:1; grid-row:1; width:100%; height:100%; min-height:0; }
+  .native-member-card > div { grid-column:1; grid-row:2; padding:16px 18px; }
+  .native-member-card > a:not(.native-member-avatar-link) { grid-column:1; grid-row:3; padding:0 18px; }
+  .native-member-card + .native-home-title { grid-column:2; grid-row:2; }
+  .native-member-depths { grid-column:2; grid-row:3; }
+  .native-continuous-card { grid-column:2; grid-row:4; }
+  .native-type-list {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    border-left:1px solid var(--line);
+  }
+  .native-type-list > a { padding:6px 12px; border-right:1px solid var(--line); }
+  .native-action-list,.native-reading-list {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    border-left:1px solid var(--line);
+  }
+  .native-action-list a,.native-reading-list article { padding-inline:14px; border-right:1px solid var(--line); }
+  .native-avatar-preview { min-height:250px; }
+  .native-type-hero { min-height:280px; }
+
+  body.native-assessment {
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:68px 5px minmax(0,1fr);
+    padding:18px 0 22px;
+    background:#edf2f0;
+  }
+  .assessment-top,.assessment-progress,.assessment-form {
+    width:min(720px,calc(100% - 48px));
+    justify-self:center;
+  }
+  .assessment-top {
+    padding:10px 18px;
+    border:1px solid var(--line);
+    border-bottom:0;
+    border-radius:12px 12px 0 0;
+    background:#fff;
+  }
+  .assessment-progress { border-inline:1px solid var(--line); }
+  .assessment-form {
+    border:1px solid var(--line);
+    border-top:0;
+    border-radius:0 0 12px 12px;
+    background:#fff;
+    box-shadow:0 1px 2px rgba(31,38,51,.06);
+  }
+  .native-question { padding:32px 42px; }
+  .native-question legend b { margin-top:8px; font-size:1.45rem; line-height:1.35; }
+  .native-poles {
+    grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr);
+    align-items:stretch;
+    gap:12px;
+    margin-top:24px;
+  }
+  .native-poles article { min-height:108px; padding:16px; }
+  .native-poles > i { display:grid; place-items:center; }
+  .native-scale { max-width:590px; margin:30px auto 0; }
+  .native-scale .dot-option span { width:30px; height:30px; }
+  .native-scale .medium span { width:35px; height:35px; }
+  .native-scale .strong span { width:40px; height:40px; }
+  .native-scale-caption { max-width:590px; margin:10px auto 0; font-size:10px; }
+  .assessment-actions { padding:10px 14px; }
+}
 @media (prefers-reduced-motion:reduce) { * { animation:none!important; transition:none!important; } }
 "#;

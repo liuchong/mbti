@@ -1,4 +1,4 @@
-use std::collections::{hash_map::DefaultHasher, HashMap};
+use std::collections::{hash_map::DefaultHasher, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -53,6 +53,7 @@ enum QuestionStage {
     Context,
     Contrast,
     Calibration,
+    Continuous,
 }
 
 impl QuestionStage {
@@ -62,6 +63,7 @@ impl QuestionStage {
             Self::Context => "context",
             Self::Contrast => "contrast",
             Self::Calibration => "calibration",
+            Self::Continuous => "continuous",
         }
     }
 
@@ -71,6 +73,7 @@ impl QuestionStage {
             Self::Context => "跨场景稳定性",
             Self::Contrast => "相近倾向辨析",
             Self::Calibration => "压力与反向校准",
+            Self::Continuous => "持续探索",
         }
     }
 
@@ -80,6 +83,7 @@ impl QuestionStage {
             Self::Context => "把同一偏好放进学习、工作、关系与独处等不同情境复核。",
             Self::Contrast => "用更接近、更难二选一的行为对照，辨别边界与弱偏好。",
             Self::Calibration => "加入压力状态、反向表述和低频场景，降低迎合式作答的影响。",
+            Self::Continuous => "从完整基线继续采样新的生活情境；每完成一组，立即更新人格画像。",
         }
     }
 }
@@ -92,6 +96,8 @@ struct StagedQuestion {
 
 const QUESTION_COUNT_OPTIONS: [usize; 4] = [40, 80, 120, 200];
 const DEFAULT_QUESTION_COUNT: usize = 80;
+const CONTINUOUS_BASE_COUNT: usize = 200;
+const CONTINUOUS_BATCH_SIZE: usize = 20;
 
 // Each dimension owns 50 questions. These curated local ordinals deliberately
 // mix the original item blocks: a larger questionnaire adds a new measurement
@@ -1943,6 +1949,269 @@ fn pair_index(question: &TestQuestion) -> usize {
     }
 }
 
+fn continuous_question(number: usize) -> Option<TestQuestion> {
+    if number <= CONTINUOUS_BASE_COUNT {
+        return None;
+    }
+
+    const CONTEXTS: [&str; 20] = [
+        "进入一个陌生团队",
+        "独立处理复杂任务",
+        "与熟悉的人共同决策",
+        "安排一段完全自由的时间",
+        "接手目标模糊的新项目",
+        "参加信息密集的讨论",
+        "学习一个没有标准答案的主题",
+        "处理日常生活中的突发变化",
+        "向他人解释自己的判断",
+        "在关系中表达不同意见",
+        "规划一次长途旅行",
+        "复盘一次不理想的结果",
+        "面对多个同时到来的机会",
+        "帮助朋友梳理困难",
+        "准备一次重要展示",
+        "适应新的生活环境",
+        "处理重复但重要的工作",
+        "参与长期合作",
+        "在公开场合接收反馈",
+        "为未来半年确定方向",
+    ];
+    const CONDITIONS: [&str; 8] = [
+        "时间比较充足",
+        "时间明显紧张",
+        "信息仍不完整",
+        "外界期待很高",
+        "没有人规定做法",
+        "需要承担实际后果",
+        "连续投入一段时间后",
+        "压力缓解、恢复自然状态时",
+    ];
+    const PROMPTS: [&str; 5] = [
+        "哪一种反应更接近你无需提醒时的自然选择？",
+        "长期来看，你更稳定地表现为哪一边？",
+        "如果不需要迎合他人，你更可能怎样做？",
+        "两种方式都可行时，你通常先采用哪一种？",
+        "回看真实经历，哪一种描述出现得更频繁？",
+    ];
+    const LENSES: [&str; 8] = [
+        "观察你通常最先做出的反应",
+        "观察你不被评价时的自然选择",
+        "观察这种状态持续数周后的稳定模式",
+        "观察你精力充足时更愿意采用的方式",
+        "观察你感到疲惫时仍会保留的倾向",
+        "观察别人不提供建议时你的默认做法",
+        "观察你事后复盘时最认可的处理方式",
+        "观察相同情境多次发生后的平均表现",
+    ];
+    const EI_ITEMS: [(&str, &str); 10] = [
+        (
+            "主动找人碰撞想法，在互动中把思路想清楚。",
+            "先独自整理思路，形成轮廓后再与人交流。",
+        ),
+        (
+            "参与谈话和共同活动会让我恢复状态。",
+            "减少外界刺激、留出独处时间会让我恢复状态。",
+        ),
+        (
+            "更愿意边说边想，让反馈推动思考继续展开。",
+            "更愿意先想清楚，再把相对完整的观点说出来。",
+        ),
+        (
+            "自然地扩大接触面，从不同的人那里获取能量。",
+            "自然地收拢注意力，在少数深入连接中获得能量。",
+        ),
+        (
+            "遇到新环境时，我通常先主动建立互动。",
+            "遇到新环境时，我通常先观察并熟悉节奏。",
+        ),
+        (
+            "长时间独处后，我会想通过交流重新活跃起来。",
+            "长时间社交后，我会想通过安静重新稳定下来。",
+        ),
+        (
+            "我倾向让别人较早知道自己正在想什么。",
+            "我倾向只在想法成熟后让别人知道。",
+        ),
+        (
+            "多人协作常常激发我更多即时反应。",
+            "不受打扰的空间常常激发我更深的反应。",
+        ),
+        (
+            "我更容易在外部行动中发现自己的兴趣。",
+            "我更容易在内部反思中确认自己的兴趣。",
+        ),
+        (
+            "我会自然关注现场的人和正在发生的互动。",
+            "我会自然关注内在思路和尚未表达的感受。",
+        ),
+    ];
+    const SN_ITEMS: [(&str, &str); 10] = [
+        (
+            "先确认事实、条件和可执行的具体步骤。",
+            "先理解整体模式、含义和未来可能性。",
+        ),
+        (
+            "更信任已经观察到的经验与可靠证据。",
+            "更信任跨信息形成的联系与趋势判断。",
+        ),
+        (
+            "先把眼前真实问题处理扎实，再考虑延伸。",
+            "先判断事情可能走向哪里，再决定眼前动作。",
+        ),
+        (
+            "描述事物时，我自然使用具体例子和细节。",
+            "描述事物时，我自然使用概念、比喻和关联。",
+        ),
+        (
+            "学习时先掌握明确方法，再逐步形成理解。",
+            "学习时先抓住核心原理，再回头补足方法。",
+        ),
+        (
+            "我更快注意到实际变化和可直接验证的线索。",
+            "我更快注意到隐藏关系和还未发生的可能。",
+        ),
+        (
+            "我倾向沿着已知信息稳步推进。",
+            "我倾向从信息中跳到一个新的假设。",
+        ),
+        (
+            "面对复杂内容，我先区分哪些是客观事实。",
+            "面对复杂内容，我先寻找背后的结构与主题。",
+        ),
+        (
+            "我更在意方案能否立即落地并持续运行。",
+            "我更在意方案是否打开了新的空间与方向。",
+        ),
+        (
+            "我通常记住发生了什么以及具体顺序。",
+            "我通常记住这件事意味着什么以及总体印象。",
+        ),
+    ];
+    const TF_ITEMS: [(&str, &str); 10] = [
+        (
+            "先按一致标准判断什么更合理、更有效。",
+            "先考虑具体的人会受到怎样的影响。",
+        ),
+        (
+            "出现分歧时，我优先澄清逻辑和事实。",
+            "出现分歧时，我优先理解立场和感受。",
+        ),
+        (
+            "我更自然地指出问题并推动修正。",
+            "我更自然地确认需要并维护合作关系。",
+        ),
+        (
+            "做决定时，原则的一致性对我更重要。",
+            "做决定时，价值与人的处境对我更重要。",
+        ),
+        (
+            "我倾向用直接、精确的方式给出反馈。",
+            "我倾向调整表达，让反馈更容易被接住。",
+        ),
+        (
+            "公平更接近统一适用、可解释的规则。",
+            "公平更接近结合差异、照顾真实需要。",
+        ),
+        (
+            "我先问哪种选择最经得起推理。",
+            "我先问哪种选择最符合在意的价值。",
+        ),
+        (
+            "面对情绪时，我会先寻找原因和解决办法。",
+            "面对情绪时，我会先给予理解和情感回应。",
+        ),
+        (
+            "我愿意为了正确结论承受一段关系张力。",
+            "我愿意为了关系质量调整推进结论的方式。",
+        ),
+        (
+            "说服我通常需要更充分的论据。",
+            "说服我通常需要让我看见人的体验和意义。",
+        ),
+    ];
+    const JP_ITEMS: [(&str, &str); 10] = [
+        (
+            "尽早确定计划、节点和完成标准。",
+            "保留调整空间，随着新信息决定下一步。",
+        ),
+        (
+            "有明确结论后，我会更容易安定下来。",
+            "仍有选择余地时，我会更容易保持活力。",
+        ),
+        (
+            "我倾向先完成重要事项，再享受空闲。",
+            "我倾向让任务与体验交替，根据状态推进。",
+        ),
+        (
+            "面对截止日期，我通常提前形成稳定进度。",
+            "面对截止日期，我通常在后段集中形成成果。",
+        ),
+        (
+            "计划发生变化时，我会先重新建立秩序。",
+            "计划发生变化时，我会先利用新出现的可能。",
+        ),
+        (
+            "我喜欢把悬而未决的问题逐项关闭。",
+            "我喜欢让问题保持开放，等待更合适的答案。",
+        ),
+        (
+            "开始行动前，我希望方向和步骤相对清楚。",
+            "开始行动后，我愿意在过程中逐渐找到方向。",
+        ),
+        (
+            "我的空间和日程通常有可预期的结构。",
+            "我的空间和日程通常会随当前重点变化。",
+        ),
+        (
+            "完成一个决定会让我释放注意力。",
+            "延迟决定会让我保留更多适应性。",
+        ),
+        (
+            "我更自然地维护已有承诺与节奏。",
+            "我更自然地响应新机会并重新排序。",
+        ),
+    ];
+
+    let serial = number - CONTINUOUS_BASE_COUNT - 1;
+    let pair_index = serial % 4;
+    let round = serial / 4;
+    let (canonical_left, canonical_right, items) = match pair_index {
+        0 => ('E', 'I', &EI_ITEMS),
+        1 => ('S', 'N', &SN_ITEMS),
+        2 => ('T', 'F', &TF_ITEMS),
+        _ => ('J', 'P', &JP_ITEMS),
+    };
+    let item = items[round % items.len()];
+    let context_index = round / items.len();
+    let context = CONTEXTS[(context_index + pair_index * 3) % CONTEXTS.len()];
+    let condition_index = context_index / CONTEXTS.len();
+    let condition = CONDITIONS[condition_index % CONDITIONS.len()];
+    let prompt_index = condition_index / CONDITIONS.len();
+    let prompt = PROMPTS[prompt_index % PROMPTS.len()];
+    let lens_index = prompt_index / PROMPTS.len();
+    let lens = LENSES[lens_index % LENSES.len()];
+    Some(TestQuestion {
+        id: format!("qx{number:06}"),
+        left: canonical_left,
+        right: canonical_right,
+        scene: format!("{context} · {condition} · {lens}"),
+        prompt: prompt.to_string(),
+        left_label: item.0.to_string(),
+        right_label: item.1.to_string(),
+    })
+}
+
+fn continuous_questions(start: usize) -> Vec<StagedQuestion> {
+    (start + 1..=start + CONTINUOUS_BATCH_SIZE)
+        .filter_map(|number| {
+            Some(StagedQuestion {
+                question: continuous_question(number)?,
+                stage: QuestionStage::Continuous,
+            })
+        })
+        .collect()
+}
+
 fn normalize_question_count(requested: Option<usize>) -> usize {
     requested
         .filter(|count| QUESTION_COUNT_OPTIONS.contains(count))
@@ -2234,21 +2503,55 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 render_home_page()
             },
         ),
-        ("GET", "/test") => respond_html(
-            &mut stream,
-            &if app_request {
-                let question_count = question_count_from_query(query);
+        ("GET", "/test") => {
+            let continuous = query.split('&').any(|part| part == "continuous=1");
+            if continuous {
+                let snapshot = account_snapshot();
+                let target_count = snapshot
+                    .as_ref()
+                    .and_then(|value| value.best.as_ref())
+                    .filter(|best| best.question_count >= CONTINUOUS_BASE_COUNT)
+                    .map(|best| best.question_count + CONTINUOUS_BATCH_SIZE);
                 if query.split('&').any(|part| part == "restart=1") {
+                    if let (Ok(account_id), Some(target_count)) =
+                        (account_repository().active_account_id(), target_count)
+                    {
+                        let _ = account_repository().clear_draft(&account_id, target_count);
+                    }
+                }
+                if let Some(page) = if app_request {
+                    app_ui::render_continuous_test_page(snapshot.as_ref())
+                } else {
+                    let start = query
+                        .split('&')
+                        .find_map(|part| part.strip_prefix("start="))
+                        .and_then(|value| value.parse::<usize>().ok())
+                        .unwrap_or(CONTINUOUS_BASE_COUNT)
+                        .max(CONTINUOUS_BASE_COUNT);
+                    Some(render_continuous_test_page(start))
+                } {
+                    respond_html(&mut stream, &page)
+                } else {
+                    respond_redirect(&mut stream, "/")
+                }
+            } else {
+                let question_count = question_count_from_query(query);
+                if app_request && query.split('&').any(|part| part == "restart=1") {
                     if let Ok(account_id) = account_repository().active_account_id() {
                         let _ = account_repository().clear_draft(&account_id, question_count);
                     }
                 }
-                let snapshot = account_snapshot();
-                app_ui::render_test_page(question_count, snapshot.as_ref())
-            } else {
-                render_test_page(question_count_from_query(query))
-            },
-        ),
+                respond_html(
+                    &mut stream,
+                    &if app_request {
+                        let snapshot = account_snapshot();
+                        app_ui::render_test_page(question_count, snapshot.as_ref())
+                    } else {
+                        render_test_page(question_count)
+                    },
+                )
+            }
+        }
         ("GET", "/types") => respond_html(
             &mut stream,
             &if app_request {
@@ -2336,16 +2639,28 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
         ("POST", "/api/draft") if app_request => {
             let fields = parse_form_fields(body);
-            let question_count = fields
+            let continuous = fields
+                .get("continuous")
+                .map(|value| value == "1")
+                .unwrap_or(false);
+            let requested_count = fields
                 .get("question_count")
                 .and_then(|value| value.parse::<usize>().ok())
-                .map(|value| normalize_question_count(Some(value)))
                 .unwrap_or(DEFAULT_QUESTION_COUNT);
+            let question_count = if continuous {
+                requested_count.max(CONTINUOUS_BASE_COUNT + CONTINUOUS_BATCH_SIZE)
+            } else {
+                normalize_question_count(Some(requested_count))
+            };
             let step = fields
                 .get("step")
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or_default()
-                .min(question_count.saturating_sub(1));
+                .min(if continuous {
+                    CONTINUOUS_BATCH_SIZE - 1
+                } else {
+                    question_count.saturating_sub(1)
+                });
             let answers = fields
                 .iter()
                 .filter_map(|(key, value)| {
@@ -2535,7 +2850,18 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             None,
         ),
         ("POST", "/report") => {
-            let answers = parse_answers(body);
+            let continuous = query.split('&').any(|part| part == "continuous=1");
+            let submitted_answers = parse_answers(body);
+            let mut answers = if continuous && app_request {
+                account_snapshot()
+                    .and_then(|snapshot| snapshot.best)
+                    .filter(|best| best.question_count >= CONTINUOUS_BASE_COUNT)
+                    .map(|best| best.answers)
+                    .unwrap_or_default()
+            } else {
+                HashMap::new()
+            };
+            answers.extend(submitted_answers);
             let result = score(&answers);
             let report_id = create_report_id(&answers, &result.kind);
             match save_report_answers(&report_id, &answers).and_then(|_| {
@@ -2754,13 +3080,35 @@ fn report_storage_dir() -> PathBuf {
 fn save_report_answers(report_id: &str, answers: &HashMap<String, i32>) -> std::io::Result<()> {
     let dir = report_storage_dir();
     fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join(format!("{report_id}.answers")),
+        serialize_report_answers(answers),
+    )
+}
+
+fn serialize_report_answers(answers: &HashMap<String, i32>) -> String {
+    let base_ids = all_questions()
+        .into_iter()
+        .map(|question| question.id)
+        .collect::<HashSet<_>>();
+    let mut entries = answers
+        .iter()
+        .filter(|(id, _)| {
+            base_ids.contains(id.as_str())
+                || id
+                    .strip_prefix("qx")
+                    .and_then(|number| number.parse::<usize>().ok())
+                    .and_then(continuous_question)
+                    .is_some()
+        })
+        .collect::<Vec<_>>();
+    entries.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+
     let mut content = String::new();
-    for question in all_questions() {
-        if let Some(value) = answers.get(&question.id) {
-            content.push_str(&format!("{}={}\n", question.id, value));
-        }
+    for (id, value) in entries {
+        content.push_str(&format!("{id}={}\n", (*value).clamp(-3, 3)));
     }
-    fs::write(dir.join(format!("{report_id}.answers")), content)
+    content
 }
 
 fn load_report_answers(report_id: &str) -> Option<HashMap<String, i32>> {
@@ -2924,18 +3272,19 @@ fn render_home_page() -> String {
 </main>
 <main id="member-home" class="member-home" hidden>
   <section class="member-identity">
-    <img id="member-avatar" src="" alt="">
+    <a id="member-avatar-link" class="member-avatar-link" href="/history" aria-label="查看人格完整报告"><img id="member-avatar" src="" alt=""></a>
     <div><p class="eyebrow">WELCOME BACK</p><h1><span id="member-kind"></span> · <span id="member-name"></span></h1><p>你的人格画像和作答进度已保存在这台设备。</p><div class="member-actions"><a id="member-report" class="primary" href="/history">继续查看完整报告</a><a href="/history">测评记录</a></div></div>
     <aside><b id="member-confidence"></b><span>倾向清晰度</span><strong id="member-completed"></strong><small>已完成题量</small></aside>
   </section>
   <section class="member-upgrade">
-    <div class="section-head compact-head"><p class="eyebrow">YOUR ASSESSMENT PATH</p><h2>逐级补充，不必重新作答</h2><p id="member-upgrade-copy"></p></div>
-    <div class="member-depths">
+    <div class="section-head compact-head"><p class="eyebrow">YOUR ASSESSMENT PATH</p><h2 id="member-path-title">逐级补充，不必重新作答</h2><p id="member-upgrade-copy"></p></div>
+    <div id="member-depths" class="member-depths">
       <a data-member-depth="40"><b>40</b><span>核心探索<small></small></span><i></i></a>
       <a data-member-depth="80"><b>80</b><span>稳定复核<small></small></span><i></i></a>
       <a data-member-depth="120"><b>120</b><span>深度辨析<small></small></span><i></i></a>
       <a data-member-depth="200"><b>200</b><span>完整校准<small></small></span><i></i></a>
     </div>
+    <a id="member-continuous" class="member-continuous" href="/test?continuous=1" hidden><span>∞</span><div><p class="eyebrow">CONTINUOUS DISCOVERY</p><h3>持续探索</h3><b>不设最终题量；每完成一组，即刻更新人格画像。</b><small id="member-continuous-progress"></small></div><i>继续探索 →</i></a>
   </section>
 </main>
 <script>(()=>{{
@@ -2949,15 +3298,18 @@ document.getElementById('member-avatar').src=`/assets/personality-avatars/${{pro
 document.getElementById('member-avatar').alt=`${{profile.kind}} 人格化身`;
 document.getElementById('member-kind').textContent=profile.kind;
 document.getElementById('member-name').textContent=profile.name||'人格画像';
-document.getElementById('member-confidence').textContent=`${{profile.confidence||'--'}}%`;
+const confidence=Number(profile.confidence);document.getElementById('member-confidence').textContent=`${{Number.isFinite(confidence)?confidence:'--'}}%`;
 document.getElementById('member-completed').textContent=completed;
-const report=document.getElementById('member-report');report.href=profile.reportPath||'/history';
+const reportPath=profile.reportPath||'/history';const report=document.getElementById('member-report');report.href=reportPath;document.getElementById('member-avatar-link').href=reportPath;
 const next=[40,80,120,200].find(count=>count>completed);
-document.getElementById('member-upgrade-copy').textContent=next?`下一层是 ${{next}} 题版本，只需补充 ${{next-completed}} 道新题，原有答案会自动复用。`:'你已完成最高深度；以后仍可查看报告或重新测评。';
+let draft={{}},draftCount=0,draftAnsweredCount=0;if(next){{try{{const raw=localStorage.getItem(`mbti-assessment-v3-${{next}}`);if(raw){{draft=JSON.parse(raw);draftCount=next;draftAnsweredCount=Object.keys(draft.answers||{{}}).length;}}}}catch(_){{}}}}
+document.getElementById('member-upgrade-copy').textContent=draftCount?`你已开始 ${{draftCount}} 题阶段，当前完成 ${{Math.min(draftAnsweredCount,draftCount)}} 题，可以从上次位置继续。`:next?`下一层是 ${{next}} 题版本，只需补充 ${{next-completed}} 道新题，原有答案会自动复用。`:'你已完成最高深度；以后仍可查看报告或重新测评。';
+if(draftCount)document.getElementById('member-path-title').textContent='继续未完成测评';
+if(completed>=200){{document.getElementById('member-path-title').textContent=completed>200?'持续探索进行中':'完整测评已完成';document.getElementById('member-upgrade-copy').textContent='四阶段基础测评已经完成。此后不再显示“升级”，而是进入持续更新的人格探索。';document.getElementById('member-depths').hidden=true;const continuous=document.getElementById('member-continuous');continuous.hidden=false;continuous.href=`/test?continuous=1&start=${{completed}}`;document.getElementById('member-continuous-progress').textContent=`已累计 ${{completed}} 道 · 题库持续更新中`;}}
 document.querySelectorAll('[data-member-depth]').forEach(link=>{{
   const count=Number(link.dataset.memberDepth);const detail=link.querySelector('small');const action=link.querySelector('i');
   if(count<=completed){{link.href=profile.reportPath||'/history';link.classList.add('done');detail.textContent=count===completed?'当前人格基线':'已被更深测评覆盖';action.textContent='✓ 已完成';}}
-  else{{link.href=`/test?questions=${{count}}&upgrade=1`;detail.textContent=`复用 ${{completed}} 题，只补 ${{count-completed}} 题`;action.textContent=count===next?'继续升级 →':'直接升级 →';if(count===next)link.classList.add('next');}}
+  else{{const isDraft=count===draftCount;const answered=Math.max(completed,Math.min(draftAnsweredCount,count));link.href=`/test?questions=${{count}}&upgrade=1`;detail.textContent=isDraft?`还需补充 ${{count-answered}} 道新题`:`只需补充 ${{count-completed}} 道新题`;action.textContent=isDraft?'继续 →':count===next?'升级 →':'直接升级 →';if(isDraft||count===next)link.classList.add('next');}}
 }});
 }})()</script>"##,
         render_question_count_options(DEFAULT_QUESTION_COUNT),
@@ -2968,17 +3320,57 @@ document.querySelectorAll('[data-member-depth]').forEach(link=>{{
 
 fn render_test_page(question_count: usize) -> String {
     let question_count = normalize_question_count(Some(question_count));
+    render_web_test_session(
+        question_count,
+        staged_questions_for_count(question_count),
+        false,
+    )
+}
+
+fn render_continuous_test_page(start: usize) -> String {
+    let start = start.max(CONTINUOUS_BASE_COUNT);
+    render_web_test_session(
+        start + CONTINUOUS_BATCH_SIZE,
+        continuous_questions(start),
+        true,
+    )
+}
+
+fn render_web_test_session(
+    question_count: usize,
+    questions: Vec<StagedQuestion>,
+    continuous: bool,
+) -> String {
     let mut html = shell_start("MBTI | 人格测评进行中");
     html.push_str(r#"<script>document.documentElement.classList.add('assessment-mode')</script>"#);
-    let questions = staged_questions_for_count(question_count);
+    let stage_kicker = if continuous {
+        "持续题库"
+    } else {
+        "阶段 1"
+    };
+    let stage_name = if continuous {
+        "持续探索"
+    } else {
+        "核心偏好"
+    };
+    let stage_context = if continuous {
+        QuestionStage::Continuous.summary()
+    } else {
+        QuestionStage::Core.summary()
+    };
+    let stage_rail = if continuous {
+        r#"<div class="stage-step active" data-stage-step="continuous"><b>∞</b><span>持续探索</span><small>动态画像</small></div>"#.to_string()
+    } else {
+        render_stage_rail(question_count)
+    };
     html.push_str(&format!(
         r#"<main class="assessment-main">
 <section class="assessment-shell" data-question-count="{}">
   <header class="assessment-header">
     <a class="assessment-exit" href="/" aria-label="返回题量选择">← <span>退出测评</span></a>
     <div class="assessment-heading">
-      <span id="stage-kicker">阶段 1</span>
-      <b id="stage-name">核心偏好</b>
+      <span id="stage-kicker">{}</span>
+      <b id="stage-name">{}</b>
     </div>
     <div class="assessment-counter"><b id="question-current">1</b><span>/ {}</span></div>
   </header>
@@ -2988,14 +3380,18 @@ fn render_test_page(question_count: usize) -> String {
   <div class="assessment-memory-note" id="assessment-memory-note" hidden></div>
 "#,
         question_count,
+        stage_kicker,
+        stage_name,
         questions.len(),
-        render_stage_rail(question_count),
-        QuestionStage::Core.summary(),
+        stage_rail,
+        stage_context,
     ));
 
-    html.push_str(
-        r#"<form id="test" method="post" action="/report" class="assessment-form" novalidate>"#,
-    );
+    html.push_str(if continuous {
+        r#"<form id="test" method="post" action="/report?continuous=1" class="assessment-form" novalidate><input type="hidden" name="continuous" value="1">"#
+    } else {
+        r#"<form id="test" method="post" action="/report" class="assessment-form" novalidate>"#
+    });
 
     for (index, item) in questions.iter().enumerate() {
         let question = &item.question;
@@ -3056,7 +3452,8 @@ fn render_test_page(question_count: usize) -> String {
   const stageKicker = document.getElementById('stage-kicker');
   const stageContext = document.getElementById('stage-context');
   const memoryNote = document.getElementById('assessment-memory-note');
-  const storageKey = `mbti-assessment-v3-${shell.dataset.questionCount}`;
+  const continuous = __CONTINUOUS__;
+  const storageKey = `mbti-assessment-v3-${continuous?'continuous-':''}${shell.dataset.questionCount}`;
   const requestUrl = new URL(location.href);
   const freshStart = requestUrl.searchParams.get('restart') === '1';
   if (freshStart) {
@@ -3068,7 +3465,7 @@ fn render_test_page(question_count: usize) -> String {
   try { profile = JSON.parse(localStorage.getItem('mbti-user-memory-v1') || '{}'); } catch (_) {}
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(storageKey) || '{}'); } catch (_) {}
-  const inheritedAnswers = freshStart ? {} : (profile.answers || {});
+  const inheritedAnswers = freshStart || continuous ? {} : (profile.answers || {});
   const restoredAnswers = {...inheritedAnswers, ...(saved.answers || {})};
   Object.entries(restoredAnswers).forEach(([name, value]) => {
     const input = form.querySelector(`input[name="${name}"][value="${value}"]`);
@@ -3076,10 +3473,15 @@ fn render_test_page(question_count: usize) -> String {
   });
 
   const reusedCount = questions.filter(question => question.querySelector('input[type="radio"]:checked')).length;
-  const upgradeMode = requestUrl.searchParams.get('upgrade') === '1' && reusedCount > 0;
+  const upgradeMode = !continuous && requestUrl.searchParams.get('upgrade') === '1' && reusedCount > 0;
   if (upgradeMode && reusedCount < questions.length) {
     memoryNote.hidden = false;
     memoryNote.textContent = `已复用 ${reusedCount} 道历史答案，本次只需补充 ${questions.length - reusedCount} 道新题。`;
+  }
+  if (continuous) {
+    memoryNote.hidden = false;
+    memoryNote.textContent = '持续探索没有最终题量；完成这一组后，人格画像会立即更新。';
+    submit.textContent = '更新人格画像';
   }
 
   const hashStep = Number((location.hash.match(/q=(\d+)/) || [])[1]);
@@ -3161,16 +3563,27 @@ fn render_test_page(question_count: usize) -> String {
       status.textContent = '这道题还没有回答';
       return;
     }
+    if (continuous) {
+      Object.entries(profile.answers || {}).forEach(([name, value]) => {
+        if (form.elements.namedItem(name)) return;
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = name;
+        input.value = value;
+        form.appendChild(input);
+      });
+    }
     persist();
     sessionStorage.setItem('mbti-pending-assessment', storageKey);
     submit.disabled = true;
-    submit.textContent = '正在生成报告…';
-    status.textContent = '答案已保存，正在生成报告';
+    submit.textContent = continuous ? '正在更新画像…' : '正在生成报告…';
+    status.textContent = continuous ? '答案已保存，正在更新人格画像' : '答案已保存，正在生成报告';
   });
   show(current);
 })();
 </script>"#,
     );
+    html = html.replace("__CONTINUOUS__", if continuous { "true" } else { "false" });
     html.push_str(&shell_end());
     html
 }
@@ -3290,6 +3703,7 @@ fn render_report_page(
   {}
   <a href="/">重新测试</a>
   {}
+  {}
 </section>
 <section class="report-grid">
   <article class="card wide" id="core"><h2>核心画像</h2><p>{}</p><div class="bars">"##,
@@ -3303,6 +3717,14 @@ fn render_report_page(
         result.confidence,
         render_export_action(report_id, answers, "docx"),
         render_export_action(report_id, answers, "pdf"),
+        if answers.len() >= CONTINUOUS_BASE_COUNT {
+            format!(
+                r#"<a class="continuous-report-action" href="/test?continuous=1&start={}">∞ 持续探索</a>"#,
+                answers.len()
+            )
+        } else {
+            String::new()
+        },
         report_id
             .map(|id| format!(
                 r#"<span class="report-id">报告编号：{}</span>"#,
@@ -4830,10 +5252,28 @@ fn score(answers: &HashMap<String, i32>) -> ResultModel {
     let mut j = 0.0;
     let mut p = 0.0;
 
-    for question in all_questions() {
-        let Some(answer) = answers.get(&question.id).copied() else {
-            continue;
+    let canonical_questions = all_questions()
+        .into_iter()
+        .map(|question| (question.id.clone(), question))
+        .collect::<HashMap<_, _>>();
+    for (question_id, answer) in answers {
+        let generated;
+        let question = if let Some(question) = canonical_questions.get(question_id) {
+            question
+        } else {
+            let Some(number) = question_id
+                .strip_prefix("qx")
+                .and_then(|value| value.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            let Some(question) = continuous_question(number) else {
+                continue;
+            };
+            generated = question;
+            &generated
         };
+        let answer = *answer;
         let left_score = if answer < 0 {
             answer.abs() as f32
         } else if answer == 0 {
@@ -6316,6 +6756,7 @@ mod android_bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account_store::LocalAccount;
 
     struct FragmentedReader {
         bytes: Vec<u8>,
@@ -6470,6 +6911,307 @@ mod tests {
             .find(|item| matches!(item.question.left, 'I' | 'N' | 'F' | 'P'))
             .expect("reversed calibration item");
         assert_eq!(submitted_scale_value(&reversed.question, -3), 3);
+    }
+
+    #[test]
+    fn continuous_bank_is_unique_balanced_and_open_ended() {
+        let mut ids = std::collections::HashSet::new();
+        let mut signatures = std::collections::HashSet::new();
+        let mut order_independent_signatures = std::collections::HashSet::new();
+        let mut dimensions = [0_usize; 4];
+        for number in CONTINUOUS_BASE_COUNT + 1..=100_000 {
+            let question = continuous_question(number).expect("continuous question");
+            assert!(ids.insert(question.id.clone()), "duplicate {}", question.id);
+            assert!(
+                signatures.insert((
+                    question.scene.clone(),
+                    question.prompt.clone(),
+                    question.left_label.clone(),
+                    question.right_label.clone(),
+                )),
+                "duplicate content {}",
+                question.id
+            );
+            let mut poles = [question.left_label.clone(), question.right_label.clone()];
+            poles.sort();
+            assert!(
+                order_independent_signatures.insert((
+                    question.scene.clone(),
+                    question.prompt.clone(),
+                    poles,
+                )),
+                "duplicate content with swapped poles {}",
+                question.id
+            );
+            dimensions[pair_index(&question)] += 1;
+        }
+        assert_eq!(ids.len(), 100_000 - CONTINUOUS_BASE_COUNT);
+        assert_eq!(dimensions, [24_950; 4]);
+        assert!(continuous_question(100_001).is_some());
+
+        let batch = continuous_questions(CONTINUOUS_BASE_COUNT);
+        assert_eq!(batch.len(), CONTINUOUS_BATCH_SIZE);
+        assert!(batch
+            .iter()
+            .all(|item| item.stage == QuestionStage::Continuous));
+        let mut batch_dimensions = [0_usize; 4];
+        for item in batch {
+            batch_dimensions[pair_index(&item.question)] += 1;
+        }
+        assert_eq!(batch_dimensions, [5; 4]);
+    }
+
+    #[test]
+    fn continuous_batches_keep_canonical_pole_order_and_update_dimensions() {
+        let batch = continuous_questions(CONTINUOUS_BASE_COUNT);
+        for item in &batch {
+            let number = item
+                .question
+                .id
+                .strip_prefix("qx")
+                .and_then(|value| value.parse::<usize>().ok())
+                .expect("continuous id number");
+            let canonical = continuous_question(number).expect("canonical continuous question");
+            assert_eq!(item.question.left, canonical.left);
+            assert_eq!(item.question.right, canonical.right);
+            assert_eq!(item.question.left_label, canonical.left_label);
+            assert_eq!(item.question.right_label, canonical.right_label);
+        }
+
+        let mut answers = staged_questions_for_count(CONTINUOUS_BASE_COUNT)
+            .into_iter()
+            .map(|item| (item.question.id, 0))
+            .collect::<HashMap<_, _>>();
+        let before = score(&answers);
+        answers.extend(batch.into_iter().map(|item| (item.question.id, -3)));
+        let after = score(&answers);
+        assert!(after
+            .dimensions
+            .iter()
+            .zip(before.dimensions.iter())
+            .all(|(updated, baseline)| updated.percent > baseline.percent));
+        assert_eq!(after.kind, "ESTJ");
+    }
+
+    #[test]
+    fn report_serialization_preserves_continuous_answers() {
+        let mut answers = staged_questions_for_count(CONTINUOUS_BASE_COUNT)
+            .into_iter()
+            .map(|item| (item.question.id, 0))
+            .collect::<HashMap<_, _>>();
+        answers.extend(
+            continuous_questions(CONTINUOUS_BASE_COUNT)
+                .into_iter()
+                .map(|item| (item.question.id, -3)),
+        );
+        answers.insert("q-not-a-real-question".to_string(), 3);
+
+        let serialized = serialize_report_answers(&answers);
+        assert_eq!(serialized.lines().count(), CONTINUOUS_BASE_COUNT + 20);
+        assert!(serialized.contains("qx000201=-3\n"));
+        assert!(serialized.contains("qx000220=-3\n"));
+        assert!(!serialized.contains("q-not-a-real-question"));
+    }
+
+    #[test]
+    fn completed_baseline_exposes_continuous_mode_instead_of_an_upgrade() {
+        let account = LocalAccount {
+            id: "local-test".to_string(),
+            display_name: "测试档案".to_string(),
+            created_at: 1,
+            updated_at: 1,
+            revision: 1,
+        };
+        let assessment = StoredAssessment {
+            report_id: "intp-test".to_string(),
+            account_id: account.id.clone(),
+            kind: "INTP".to_string(),
+            confidence: 82,
+            question_count: CONTINUOUS_BASE_COUNT,
+            answers: HashMap::new(),
+            completed_at: 1,
+            revision: 1,
+            sync_state: "pending".to_string(),
+        };
+        let snapshot = AccountSnapshot {
+            active: account.clone(),
+            accounts: vec![account],
+            assessments: vec![assessment.clone()],
+            best: Some(assessment),
+            drafts: Vec::new(),
+        };
+        let native_home = app_ui::render_home_page(Some(&snapshot));
+        assert!(native_home.contains("完整测评已完成"));
+        assert!(native_home.contains("native-continuous-card"));
+        assert!(native_home.contains("/test?continuous=1"));
+
+        let continuous = app_ui::render_continuous_test_page(Some(&snapshot))
+            .expect("continuous mode after baseline");
+        assert!(continuous.contains("持续探索"));
+        assert!(continuous.contains("qx000201"));
+        assert!(continuous.contains("qx000220"));
+        assert!(!continuous.contains("qx000221"));
+    }
+
+    #[test]
+    fn native_navigation_report_entry_history_and_progress_contracts() {
+        let account = LocalAccount {
+            id: "local-navigation-test".to_string(),
+            display_name: "交互验收档案".to_string(),
+            created_at: 1,
+            updated_at: 1,
+            revision: 1,
+        };
+        let assessment = StoredAssessment {
+            report_id: "intp-navigation-test".to_string(),
+            account_id: account.id.clone(),
+            kind: "INTP".to_string(),
+            confidence: 78,
+            question_count: 40,
+            answers: staged_questions_for_count(40)
+                .into_iter()
+                .map(|item| (item.question.id, 0))
+                .collect(),
+            completed_at: 1,
+            revision: 1,
+            sync_state: "pending".to_string(),
+        };
+        let snapshot = AccountSnapshot {
+            active: account.clone(),
+            accounts: vec![account],
+            assessments: vec![assessment.clone()],
+            best: Some(assessment.clone()),
+            drafts: Vec::new(),
+        };
+
+        let home = app_ui::render_home_page(Some(&snapshot));
+        assert!(home.contains("id=\"native-member-avatar-link\""));
+        assert!(home.contains("overviewPath"));
+        assert!(home.contains("?pane=0"));
+        assert!(home.contains("查看报告 →"));
+
+        let history = app_ui::render_history_page(Some(&snapshot));
+        assert!(history.contains("/report/intp-navigation-test?pane=0"));
+        assert!(history.contains("开始新的测评"));
+        assert!(!history.contains("还没有测评记录"));
+
+        let empty_snapshot = AccountSnapshot {
+            active: snapshot.active.clone(),
+            accounts: snapshot.accounts.clone(),
+            assessments: Vec::new(),
+            best: None,
+            drafts: Vec::new(),
+        };
+        let empty_history = app_ui::render_history_page(Some(&empty_snapshot));
+        assert!(empty_history.contains("还没有测评记录"));
+        assert!(empty_history.contains("开始首次测评"));
+
+        let report = app_ui::render_report_page(
+            &assessment.answers,
+            &score(&assessment.answers),
+            Some(&assessment.report_id),
+        );
+        assert!(report.contains("data-native-nav-index=\"0\""));
+        assert!(report.contains("native-leaving-forward"));
+        assert!(report.contains("native-leaving-back"));
+        assert!(report.contains("requestedPane"));
+
+        let test_page = app_ui::render_test_page(40, Some(&snapshot));
+        assert!(test_page.contains("id=\"assessment-percent\""));
+        assert!(test_page.contains("completedPercent"));
+    }
+
+    #[test]
+    fn unfinished_next_stage_is_exposed_as_continue_and_restores_its_draft() {
+        let account = LocalAccount {
+            id: "local-draft-test".to_string(),
+            display_name: "续答档案".to_string(),
+            created_at: 1,
+            updated_at: 1,
+            revision: 1,
+        };
+        let assessment = StoredAssessment {
+            report_id: "enfp-120-test".to_string(),
+            account_id: account.id.clone(),
+            kind: "ENFP".to_string(),
+            confidence: 76,
+            question_count: 120,
+            answers: (1..=120)
+                .map(|number| (format!("q{number:03}"), -1))
+                .collect(),
+            completed_at: 1,
+            revision: 1,
+            sync_state: "pending".to_string(),
+        };
+        let draft_answers = (1..=126)
+            .map(|number| (format!("q{number:03}"), -1))
+            .collect::<HashMap<_, _>>();
+        let snapshot = AccountSnapshot {
+            active: account.clone(),
+            accounts: vec![account.clone()],
+            assessments: vec![assessment.clone()],
+            best: Some(assessment),
+            drafts: vec![AssessmentDraft {
+                account_id: account.id,
+                question_count: 200,
+                step: 126,
+                answers: draft_answers,
+                updated_at: 2,
+                revision: 1,
+            }],
+        };
+
+        let home = app_ui::render_home_page(Some(&snapshot));
+        assert!(home.contains("draftCount:200"));
+        assert!(home.contains("draftAnsweredCount:126"));
+        assert!(home.contains("继续未完成测评"));
+        assert!(home.contains("还需补充 ${count-answered} 道新题"));
+        assert!(home.contains("isDraft?'继续 →'"));
+        assert!(!home.contains("id=\"native-continuous-card\""));
+
+        let assessment_page = app_ui::render_test_page(200, Some(&snapshot));
+        assert!(assessment_page.contains("const serverDraft = {step:126"));
+        assert!(assessment_page.contains("\"q126\":-1"));
+    }
+
+    #[test]
+    fn continuous_home_and_next_batch_use_the_actual_completed_count() {
+        let account = LocalAccount {
+            id: "local-continuous-count".to_string(),
+            display_name: "长期探索档案".to_string(),
+            created_at: 1,
+            updated_at: 1,
+            revision: 1,
+        };
+        let assessment = StoredAssessment {
+            report_id: "enfp-3005-test".to_string(),
+            account_id: account.id.clone(),
+            kind: "ENFP".to_string(),
+            confidence: 79,
+            question_count: 3_005,
+            answers: HashMap::new(),
+            completed_at: 1,
+            revision: 1,
+            sync_state: "pending".to_string(),
+        };
+        let snapshot = AccountSnapshot {
+            active: account.clone(),
+            accounts: vec![account],
+            assessments: vec![assessment.clone()],
+            best: Some(assessment),
+            drafts: Vec::new(),
+        };
+
+        let home = app_ui::render_home_page(Some(&snapshot));
+        assert!(home.contains("completedCount:3005"));
+        assert!(home.contains("native-continuous-card"));
+        assert!(home.contains("native-continuous-count"));
+        assert!(home.contains("持续探索进行中"));
+
+        let next_batch = app_ui::render_continuous_test_page(Some(&snapshot)).unwrap();
+        assert!(next_batch.contains("qx003006"));
+        assert!(next_batch.contains("qx003025"));
+        assert!(!next_batch.contains("qx003026"));
     }
 
     #[test]
@@ -6666,7 +7408,7 @@ mod tests {
         assert!(!home.contains("questions=200&restart=1"));
         assert!(home.contains("const profile={}"));
         assert!(home.contains("/accounts"));
-        assert!(home.contains("只补 ${count-completed} 道新题"));
+        assert!(home.contains("只需补充 ${count-completed} 道新题"));
 
         let result = score(&HashMap::new());
         let report = app_ui::render_report_page(&HashMap::new(), &result, Some("intp-test0001"));
@@ -8698,7 +9440,7 @@ html.native-app.app-navigating main {
 
 .member-home { width:min(1180px,calc(100% - 40px)); margin:0 auto; padding:30px 0 56px; }
 .member-identity { display:grid; grid-template-columns:210px minmax(0,1fr) 150px; gap:34px; align-items:center; min-height:300px; padding:28px 34px; background:#e8f4f1; border:1px solid #c9dfda; }
-.member-identity > img { width:210px; aspect-ratio:1; object-fit:cover; background:#f7f2e8; }
+.member-avatar-link { width:210px; aspect-ratio:1; display:block; overflow:hidden; background:#f7f2e8; }.member-avatar-link > img { width:100%; height:100%; object-fit:cover; transition:transform .2s ease; }.member-avatar-link:hover > img { transform:scale(1.025); }
 .member-identity h1 { margin:8px 0 12px; font-size:clamp(2rem,4vw,4.3rem); letter-spacing:-.055em; }
 .member-identity > div > p:not(.eyebrow) { max-width:620px; color:var(--muted); }
 .member-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:24px; }
@@ -8710,9 +9452,10 @@ html.native-app.app-navigating main {
 .member-depths { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border-top:1px solid var(--line); }
 .member-depths a { display:grid; grid-template-columns:58px minmax(0,1fr) auto; gap:12px; align-items:center; min-height:104px; padding:16px; border-right:1px solid var(--line); border-bottom:1px solid var(--line); background:var(--surface); }
 .member-depths a:nth-child(2n) { border-right:0; }.member-depths a > b { color:var(--teal-dark); font-size:1.7rem; }.member-depths a > span { display:grid; gap:5px; font-weight:850; }.member-depths small { color:var(--muted); font-size:.68rem; font-weight:600; }.member-depths i { color:var(--teal-dark); font-size:.7rem; font-style:normal; font-weight:900; }.member-depths a.done { background:#f2f1ed; }.member-depths a.next { background:#f1eefa; box-shadow:inset 4px 0 #7656a6; }
+.member-continuous { min-height:150px; display:grid; grid-template-columns:82px minmax(0,1fr) auto; gap:18px; align-items:center; padding:18px 24px; border-left:5px solid #7656a6; background:linear-gradient(120deg,#e9f5f1,#f2eef9); }.member-continuous[hidden] { display:none; }.member-continuous > span { color:var(--teal-dark); font-size:4rem; font-weight:900; line-height:1; }.member-continuous > div { min-width:0; }.member-continuous h3 { margin:3px 0 5px; font-size:1.55rem; }.member-continuous b { color:var(--muted); font-size:.82rem; line-height:1.5; }.member-continuous small { display:block; margin-top:8px; color:#68509a; font-size:.72rem; font-weight:850; }.member-continuous > i { color:var(--teal-dark); font-size:.8rem; font-style:normal; font-weight:900; }
 @media (max-width:800px) {
   .member-home { width:calc(100% - 24px); padding:14px 0 32px; }
   .member-identity { grid-template-columns:104px minmax(0,1fr); gap:16px; min-height:0; padding:16px; }
-  .member-identity > img { width:104px; }.member-identity h1 { font-size:1.65rem; }.member-identity > aside { grid-column:1 / 3; grid-template-columns:auto 1fr auto 1fr; align-items:end; padding:12px 0 0; border-left:0; border-top:1px solid #b8d4cd; }.member-identity > aside strong { margin:0; }.member-actions { margin-top:14px; }.member-upgrade { grid-template-columns:1fr; gap:14px; }.member-depths { grid-template-columns:1fr; }.member-depths a,.member-depths a:nth-child(2n) { min-height:78px; border-right:0; }
+  .member-avatar-link { width:104px; }.member-identity h1 { font-size:1.65rem; }.member-identity > aside { grid-column:1 / 3; grid-template-columns:auto 1fr auto 1fr; align-items:end; padding:12px 0 0; border-left:0; border-top:1px solid #b8d4cd; }.member-identity > aside strong { margin:0; }.member-actions { margin-top:14px; }.member-upgrade { grid-template-columns:1fr; gap:14px; }.member-depths { grid-template-columns:1fr; }.member-depths a,.member-depths a:nth-child(2n) { min-height:78px; border-right:0; }.member-continuous { min-height:132px; grid-template-columns:54px minmax(0,1fr); padding:14px 16px; }.member-continuous > span { font-size:3rem; }.member-continuous > i { grid-column:2; }
 }
 "#;
