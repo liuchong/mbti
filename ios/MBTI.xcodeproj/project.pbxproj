@@ -1,0 +1,474 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0C98F5588211D78F4A36C3A2 /* RustBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F5DC257E2CB7A64A7F28DE3 /* RustBridge.swift */; };
+		2BD01A9BA3E513A66974F8B6 /* NavigationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45CFF62E17F8CB9DAF29C9AF /* NavigationPolicy.swift */; };
+		3F9CDD4B73DDAA9556DCD2FC /* WebShellViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AC6070C9444F193BA775594 /* WebShellViewController.swift */; };
+		98AB8520D8BEEB2FB554730C /* MBTIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CAE7B8D57451D49B719B409 /* MBTIApp.swift */; };
+		B73656EDAC2C6A9D3C37EB9B /* NavigationPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAA5E8C18A2A2F0B4189140F /* NavigationPolicyTests.swift */; };
+		CE43CE77F332B9F77B62588D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8243A602237619F632E74E83 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		8AF764190C98653BBA15E780 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BFC9D745ED0F0EB42AF98E02 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7A7E8636D1C31F326E8A0641;
+			remoteInfo = MBTI;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		06246B04332916145F26D7E7 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		0AC6070C9444F193BA775594 /* WebShellViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebShellViewController.swift; sourceTree = "<group>"; };
+		2CAE7B8D57451D49B719B409 /* MBTIApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MBTIApp.swift; sourceTree = "<group>"; };
+		45CFF62E17F8CB9DAF29C9AF /* NavigationPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPolicy.swift; sourceTree = "<group>"; };
+		734F20D24EB39B04479B265F /* MBTITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MBTITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		7E03AB8C36532EE81F157D91 /* MBTI.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MBTI.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		8243A602237619F632E74E83 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		9F5DC257E2CB7A64A7F28DE3 /* RustBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RustBridge.swift; sourceTree = "<group>"; };
+		BA01678839E6A8F853E97D1B /* mbti.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = mbti.h; sourceTree = "<group>"; };
+		EAA5E8C18A2A2F0B4189140F /* NavigationPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPolicyTests.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		18F598FA465E7D902162E8BE /* MBTI */ = {
+			isa = PBXGroup;
+			children = (
+				8243A602237619F632E74E83 /* Assets.xcassets */,
+				06246B04332916145F26D7E7 /* Info.plist */,
+				BA01678839E6A8F853E97D1B /* mbti.h */,
+				2CAE7B8D57451D49B719B409 /* MBTIApp.swift */,
+				45CFF62E17F8CB9DAF29C9AF /* NavigationPolicy.swift */,
+				9F5DC257E2CB7A64A7F28DE3 /* RustBridge.swift */,
+				0AC6070C9444F193BA775594 /* WebShellViewController.swift */,
+			);
+			path = MBTI;
+			sourceTree = "<group>";
+		};
+		6A6E738AB7319A1E64D8AA7F /* MBTITests */ = {
+			isa = PBXGroup;
+			children = (
+				EAA5E8C18A2A2F0B4189140F /* NavigationPolicyTests.swift */,
+			);
+			path = MBTITests;
+			sourceTree = "<group>";
+		};
+		7EEBAD9D68E532B39A9D8F27 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				7E03AB8C36532EE81F157D91 /* MBTI.app */,
+				734F20D24EB39B04479B265F /* MBTITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		E4FFC3B7E946ADE9B09A4F0E = {
+			isa = PBXGroup;
+			children = (
+				18F598FA465E7D902162E8BE /* MBTI */,
+				6A6E738AB7319A1E64D8AA7F /* MBTITests */,
+				7EEBAD9D68E532B39A9D8F27 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		67965CC90B94B547E95A34A2 /* MBTITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A38D2EA983F12796AF065029 /* Build configuration list for PBXNativeTarget "MBTITests" */;
+			buildPhases = (
+				70127D7A167975051A41595A /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C84E9B6790239416100B77D5 /* PBXTargetDependency */,
+			);
+			name = MBTITests;
+			packageProductDependencies = (
+			);
+			productName = MBTITests;
+			productReference = 734F20D24EB39B04479B265F /* MBTITests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		7A7E8636D1C31F326E8A0641 /* MBTI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7E0D5B78E47BDF2DA3EFB99A /* Build configuration list for PBXNativeTarget "MBTI" */;
+			buildPhases = (
+				E93FE642203BDDD4BA9177EE /* Build Rust static library */,
+				8C70A822A8E94AF9D2036355 /* Sources */,
+				4F2696C21FE75125388DFAE0 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MBTI;
+			packageProductDependencies = (
+			);
+			productName = MBTI;
+			productReference = 7E03AB8C36532EE81F157D91 /* MBTI.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		BFC9D745ED0F0EB42AF98E02 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					67965CC90B94B547E95A34A2 = {
+						DevelopmentTeam = DXBQ96GC5Q;
+						ProvisioningStyle = Automatic;
+					};
+					7A7E8636D1C31F326E8A0641 = {
+						DevelopmentTeam = DXBQ96GC5Q;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 1997D0380E72CD2E27B2D706 /* Build configuration list for PBXProject "MBTI" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = E4FFC3B7E946ADE9B09A4F0E;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 7EEBAD9D68E532B39A9D8F27 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				7A7E8636D1C31F326E8A0641 /* MBTI */,
+				67965CC90B94B547E95A34A2 /* MBTITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		4F2696C21FE75125388DFAE0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CE43CE77F332B9F77B62588D /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		E93FE642203BDDD4BA9177EE /* Build Rust static library */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust static library";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Generated/libmbti.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nexport IPHONEOS_DEPLOYMENT_TARGET=\"${IPHONEOS_DEPLOYMENT_TARGET:-16.0}\"\ncd \"$SRCROOT/..\"\nif [ \"${PLATFORM_NAME}\" = \"iphonesimulator\" ]; then\n  cargo rustc --release --target aarch64-apple-ios-sim --lib -- --crate-type staticlib\n  SRC_LIB=\"$SRCROOT/../target/aarch64-apple-ios-sim/release/libmbti.a\"\nelse\n  cargo rustc --release --target aarch64-apple-ios --lib -- --crate-type staticlib\n  SRC_LIB=\"$SRCROOT/../target/aarch64-apple-ios/release/libmbti.a\"\nfi\nmkdir -p \"$SRCROOT/Generated\"\ncp \"$SRC_LIB\" \"$SRCROOT/Generated/libmbti.a\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		70127D7A167975051A41595A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B73656EDAC2C6A9D3C37EB9B /* NavigationPolicyTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8C70A822A8E94AF9D2036355 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				98AB8520D8BEEB2FB554730C /* MBTIApp.swift in Sources */,
+				2BD01A9BA3E513A66974F8B6 /* NavigationPolicy.swift in Sources */,
+				0C98F5588211D78F4A36C3A2 /* RustBridge.swift in Sources */,
+				3F9CDD4B73DDAA9556DCD2FC /* WebShellViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C84E9B6790239416100B77D5 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 7A7E8636D1C31F326E8A0641 /* MBTI */;
+			targetProxy = 8AF764190C98653BBA15E780 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1AF38528FF99BCBACC8A28B6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.liuchong.mbti.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MBTI.app/MBTI";
+			};
+			name = Release;
+		};
+		7DDC19F453ADAFF6F548080A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 1;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/MBTI";
+				INFOPLIST_FILE = MBTI/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = "-force_load $(SRCROOT)/Generated/libmbti.a -lc++";
+				PRODUCT_BUNDLE_IDENTIFIER = com.liuchong.mbti;
+				PRODUCT_NAME = MBTI;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "MBTI/MBTI-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		ABB3B0C8118BC53E3005FD16 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = DXBQ96GC5Q;
+				ENABLE_BITCODE = NO;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D39B5CF1EEE4F5B9F39DD4AD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 1;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/MBTI";
+				INFOPLIST_FILE = MBTI/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = "-force_load $(SRCROOT)/Generated/libmbti.a -lc++";
+				PRODUCT_BUNDLE_IDENTIFIER = com.liuchong.mbti;
+				PRODUCT_NAME = MBTI;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "MBTI/MBTI-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D425CF73970A37B560587DFF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.liuchong.mbti.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MBTI.app/MBTI";
+			};
+			name = Debug;
+		};
+		E177C84D15D468ABC7283B77 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = DXBQ96GC5Q;
+				ENABLE_BITCODE = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1997D0380E72CD2E27B2D706 /* Build configuration list for PBXProject "MBTI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E177C84D15D468ABC7283B77 /* Debug */,
+				ABB3B0C8118BC53E3005FD16 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7E0D5B78E47BDF2DA3EFB99A /* Build configuration list for PBXNativeTarget "MBTI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7DDC19F453ADAFF6F548080A /* Debug */,
+				D39B5CF1EEE4F5B9F39DD4AD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A38D2EA983F12796AF065029 /* Build configuration list for PBXNativeTarget "MBTITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D425CF73970A37B560587DFF /* Debug */,
+				1AF38528FF99BCBACC8A28B6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = BFC9D745ED0F0EB42AF98E02 /* Project object */;
+}

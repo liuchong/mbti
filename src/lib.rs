@@ -6703,6 +6703,36 @@ fn escape_xml(input: &str) -> String {
     escape_html(input).replace('\'', "&apos;")
 }
 
+pub(crate) mod c_bridge {
+    use super::start_embedded_server;
+    use std::ffi::CStr;
+    use std::os::raw::{c_char, c_int};
+    use std::path::PathBuf;
+
+    #[no_mangle]
+    pub extern "C" fn mbti_start_server(data_dir: *const c_char) -> c_int {
+        std::panic::catch_unwind(|| {
+            if data_dir.is_null() {
+                return -1;
+            }
+            let Ok(data_dir) = (unsafe { CStr::from_ptr(data_dir) }).to_str() else {
+                return -1;
+            };
+            match start_embedded_server(PathBuf::from(data_dir)) {
+                Ok(port) => c_int::from(port),
+                Err(_) => -2,
+            }
+        })
+        .unwrap_or(-3)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn mbti_stop_server() {
+        // iOS and Android own the process lifetime. The embedded listener stays
+        // up across view reconstruction and is released with the process.
+    }
+}
+
 #[cfg(target_os = "android")]
 mod android_bridge {
     use super::{build_pdf, start_embedded_server};
@@ -7326,6 +7356,26 @@ mod tests {
             .iter()
             .all(|fragment| fragment.chars().count() <= 7));
         assert_eq!(fragments.join(""), source);
+    }
+
+    #[test]
+    fn c_bridge_rejects_null_data_directory_and_starts_server() {
+        assert_eq!(crate::c_bridge::mbti_start_server(std::ptr::null()), -1);
+
+        let data_root = std::env::temp_dir().join(format!(
+            "mbti-c-bridge-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&data_root).expect("temp dir");
+        let c_path =
+            std::ffi::CString::new(data_root.to_str().expect("utf8 path")).expect("cstring");
+        let port = crate::c_bridge::mbti_start_server(c_path.as_ptr());
+        assert!(port > 0, "c bridge should return a TCP port, got {port}");
+        let again = crate::c_bridge::mbti_start_server(c_path.as_ptr());
+        assert_eq!(port, again);
     }
 
     #[test]

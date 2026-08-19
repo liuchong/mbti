@@ -1,0 +1,84 @@
+name: MBTI
+options:
+  bundleIdPrefix: com.liuchong
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Release
+settings:
+  base:
+    DEVELOPMENT_TEAM: DXBQ96GC5Q
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    ENABLE_BITCODE: NO
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: false
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    SWIFT_VERSION: "5.0"
+targets:
+  MBTI:
+    type: application
+    platform: iOS
+    sources:
+      - path: MBTI
+        excludes:
+          - "*.h"
+      - path: MBTI/mbti.h
+        buildPhase: headers
+        headerVisibility: public
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.liuchong.mbti
+        PRODUCT_NAME: MBTI
+        INFOPLIST_FILE: MBTI/Info.plist
+        GENERATE_INFOPLIST_FILE: false
+        SWIFT_OBJC_BRIDGING_HEADER: MBTI/MBTI-Bridging-Header.h
+        ALWAYS_SEARCH_USER_PATHS: NO
+        HEADER_SEARCH_PATHS: $(SRCROOT)/MBTI
+        OTHER_LDFLAGS: -force_load $(SRCROOT)/Generated/libmbti.a -lc++
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: 0.1.0
+    preBuildScripts:
+      - name: Build Rust static library
+        basedOnDependencyAnalysis: false
+        showEnvVarsInLog: false
+        script: |
+          set -euo pipefail
+          export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
+          cd "$SRCROOT/.."
+          if [ "${PLATFORM_NAME}" = "iphonesimulator" ]; then
+            cargo rustc --release --target aarch64-apple-ios-sim --lib -- --crate-type staticlib
+            SRC_LIB="$SRCROOT/../target/aarch64-apple-ios-sim/release/libmbti.a"
+          else
+            cargo rustc --release --target aarch64-apple-ios --lib -- --crate-type staticlib
+            SRC_LIB="$SRCROOT/../target/aarch64-apple-ios/release/libmbti.a"
+          fi
+          mkdir -p "$SRCROOT/Generated"
+          cp "$SRC_LIB" "$SRCROOT/Generated/libmbti.a"
+        outputFiles:
+          - $(SRCROOT)/Generated/libmbti.a
+  MBTITests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MBTITests
+    dependencies:
+      - target: MBTI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.liuchong.mbti.tests
+        GENERATE_INFOPLIST_FILE: true
+schemes:
+  MBTI:
+    build:
+      targets:
+        MBTI: all
+        MBTITests: [test]
+    run:
+      config: Release
+    test:
+      config: Debug
+      targets:
+        - MBTITests

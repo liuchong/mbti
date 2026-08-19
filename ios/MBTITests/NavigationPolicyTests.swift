@@ -1,0 +1,36 @@
+import XCTest
+@testable import MBTI
+
+final class NavigationPolicyTests: XCTestCase {
+    func testAcceptsOnlyTheActiveLoopbackOrigin() {
+        XCTAssertTrue(NavigationPolicy.isLocalAppUrl("http://127.0.0.1:43127/report?id=1", port: 43127))
+        XCTAssertFalse(NavigationPolicy.isLocalAppUrl("https://127.0.0.1:43127/", port: 43127))
+        XCTAssertFalse(NavigationPolicy.isLocalAppUrl("http://localhost:43127/", port: 43127))
+        XCTAssertFalse(NavigationPolicy.isLocalAppUrl("http://127.0.0.1:9999/", port: 43127))
+    }
+
+    func testRestoresPathQueryAndInPagePosition() {
+        XCTAssertEqual(
+            NavigationPolicy.pathForRestore("http://127.0.0.1:43127/report?id=abc", port: 43127),
+            "/report?id=abc"
+        )
+        XCTAssertEqual(
+            NavigationPolicy.pathForRestore("http://127.0.0.1:43127/?questions=40#test", port: 43127),
+            "/?questions=40#test"
+        )
+        XCTAssertNil(NavigationPolicy.pathForRestore("https://example.com/report", port: 43127))
+    }
+
+    func testColdStartRestoresOnlyKnownApplicationRoutes() {
+        XCTAssertEqual(
+            NavigationPolicy.sanitizeRestorePath("/test?questions=120#q=37"),
+            "/test?questions=120#q=37"
+        )
+        XCTAssertEqual(
+            NavigationPolicy.sanitizeRestorePath("/report/intp-abc123"),
+            "/report/intp-abc123"
+        )
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("//host/path"), "/")
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/unknown/legacy-page"), "/")
+    }
+}
