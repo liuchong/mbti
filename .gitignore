@@ -21,6 +21,11 @@
 # misc
 .DS_Store
 *.pem
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.p8
 
 # debug
 npm-debug.log*
