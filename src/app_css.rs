@@ -438,8 +438,8 @@ body.native-assessment { grid-template-rows:58px 4px minmax(0,1fr); background:#
   background: #fff; color: var(--teal-dark); font-size: 11px; font-weight: 900;
 }
 .native-checkin-card.done button { background: var(--teal); color: #fff; border-color: var(--teal); }
-.native-svg-wrap { width: 100%; overflow-x: auto; margin: 10px 0; }
-.native-svg-wrap svg { max-width: 100%; height: auto; display: block; }
+.native-svg-wrap, .svg-chart-wrap { width: 100%; overflow-x: auto; margin: 10px 0; }
+.native-svg-wrap svg, .svg-chart-wrap svg { width: 100%; max-width: 100%; height: auto; display: block; }
 .native-notice {
   margin: 10px 0; padding: 10px 12px; border-radius: 8px;
   background: #e8f4f1; color: var(--teal-dark); font-size: 11px; font-weight: 850;

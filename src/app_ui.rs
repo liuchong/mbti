@@ -3,7 +3,7 @@ pub use crate::app_css::CSS;
 use crate::account_store::{AccountSnapshot, TeamMember};
 use crate::assessment::{
     continuous_questions, normalize_question_count, staged_questions_for_count, ResultModel,
-    StagedQuestion, CONTINUOUS_BASE_COUNT, CONTINUOUS_BATCH_SIZE,
+    StagedQuestion, CONTINUOUS_BASE_COUNT, CONTINUOUS_BATCH_SIZE, FACET_METAS,
 };
 use crate::content::{
     all_careers, analyze_pair, analyze_team, career_fit_for_type, career_profile_for,
@@ -136,6 +136,12 @@ fn app_end() -> &'static str {
     if (!link || link.target || link.hasAttribute('download')) return;
     const target = new URL(link.href, location.href);
     if (target.origin !== location.origin || target.href === location.href) return;
+    if (
+      target.pathname.endsWith('/export.pdf') ||
+      target.pathname.endsWith('/export.docx') ||
+      target.pathname.endsWith('/backup.json') ||
+      target.searchParams.has('download')
+    ) return;
     event.preventDefault();
     panes.forEach(rememberScroll);
     const currentNav = document.querySelector('.native-tabbar a.active[data-native-nav-index]');
@@ -410,12 +416,15 @@ pub fn render_accounts_page(
     body.push_str(r#"</div><form class="native-create-account" method="post" action="/accounts/create"><label><b>新建本地档案</b><span>例如：工作状态、生活状态或家庭成员</span><input name="display_name" maxlength="24" required placeholder="输入档案名称"></label><button class="native-primary">创建并切换</button></form>"#);
 
     let backup_pane = format!(
-        r#"{}<a class="native-primary" href="/accounts/backup.json">导出全量 JSON 备份</a>
+        r#"{}<a class="native-primary" href="/accounts/backup.json" download>导出全量 JSON 备份</a>
 <form class="native-filter-form" method="post" action="/accounts/restore" style="margin-top:14px">
-  <label style="font-size:12px;font-weight:850">粘贴备份 JSON 内容导入恢复</label>
-  <textarea name="backup_json" required placeholder='{{"format":"mbti-local-backup", ...}}'></textarea>
+  <label style="font-size:12px;font-weight:850">选择本地备份文件（.json）自动读取</label>
+  <input id="app-backup-file" type="file" accept=".json,application/json">
+  <label style="font-size:12px;font-weight:850">或直接粘贴备份 JSON 内容导入恢复</label>
+  <textarea id="app-backup-json" name="backup_json" required placeholder='{{"format":"mbti-local-backup", ...}}'></textarea>
   <button class="native-primary" type="submit">校验并安全恢复</button>
 </form>
+<script>document.getElementById('app-backup-file')?.addEventListener('change',e=>{{const f=e.target.files?.[0];if(!f)return;const r=new FileReader();r.onload=()=>{{const ta=document.getElementById('app-backup-json');if(ta)ta.value=String(r.result||'');}};r.readAsText(f);}});</script>
 <div class="native-storage-note"><b>当前权益与存储边界</b><p>权益层级：{}。底层采用 Local SQLite，并保留 SyncProvider 接口支持后续云同步。</p></div>"#,
         app_heading(
             "DATA SOVEREIGNTY",
@@ -518,14 +527,21 @@ pub fn render_type_page(
     let is_pro = entitlement.tier == PlanTier::Pro;
     let profile = profile_for(kind);
     let card = format!(
-        "{}<div class=\"native-type-hero {}\">{}<div><small>原创人格化身</small><strong>{kind}</strong><b>{}</b><span>{}</span><p>{}</p></div></div><blockquote>{}</blockquote>",
+        "{}<div class=\"native-type-hero {}\">{}<div><small>原创人格化身</small><strong>{kind}</strong><b>{}</b><span>{}</span><p>{}</p></div></div><blockquote>{}</blockquote><div class=\"native-reading-list\"><article><h2>内在驱动力</h2><p>{}</p></article><article><h2>别人眼中 vs 真实的你</h2><p><b>外在印象：</b>{}</p><p><b>内在真实：</b>{}</p></article><article><h2>高效沟通与团队角色</h2><p><b>沟通口诀：</b>{}</p><p><b>最受用：</b>{}</p><p><b>最反感：</b>{}</p><p><b>职场定位：</b>{}</p></article></div>",
         app_heading(profile.role, &format!("{kind} · {}", profile.name), profile.core_summary),
         role_class(kind),
         avatar_image(kind, "native-avatar-large"),
         escape_html(profile.avatar_name),
         escape_html(profile.role),
         escape_html(profile.avatar_story),
-        escape_html(profile.tagline)
+        escape_html(profile.tagline),
+        escape_html(profile.inner_motivation),
+        escape_html(profile.public_vs_private.0),
+        escape_html(profile.public_vs_private.1),
+        escape_html(profile.communication.motto),
+        escape_html(profile.communication.resonates),
+        escape_html(profile.communication.dislikes),
+        escape_html(profile.workplace_role),
     );
 
     let mut panes = vec![AppPane::new("名片", card)];
@@ -591,24 +607,25 @@ pub fn render_type_page(
         panes.push(AppPane::new("盲区", bl_html));
 
         let stack_html = format!(
-            "{}<div class=\"native-reading-list\"><article><h2>意识主栈 1–4</h2><p>{}</p></article><article><h2>阴影栈 5–8</h2><p>{}</p><p>{}</p></article><article><h2>Loop：{}</h2><p>{}</p></article><article><h2>Grip：{}</h2><p>{}</p></article></div>",
+            "{}<div class=\"native-reading-list\"><article><h2>意识主栈 1–4</h2><p>{}</p></article><article><h2>阴影栈 5–8</h2><p>{}</p><p>{}</p></article><article><h2>Loop：{}</h2><p>{}</p><p><b>诱因：</b>{}</p><ul class=\"native-list\">{}</ul></article><article><h2>Grip：{}</h2><p>{}</p><p><b>诱因：</b>{}</p><ul class=\"native-list\">{}</ul></article></div>",
             app_heading("JUNGIAN 8 FUNCTIONS", "八维与高压动力学", profile.decision_mechanism),
             escape_html(&profile.functions_conscious.join(" → ")),
             escape_html(&profile.functions_shadow.join(" → ")),
             escape_html(profile.shadow_summary),
             escape_html(profile.loop_pattern.name),
             escape_html(profile.loop_pattern.symptoms),
+            escape_html(profile.loop_pattern.triggers),
+            profile.loop_pattern.recovery.iter().map(|x| format!("<li>{}</li>", escape_html(x))).collect::<String>(),
             escape_html(profile.grip_pattern.name),
             escape_html(profile.grip_pattern.symptoms),
+            escape_html(profile.grip_pattern.triggers),
+            profile.grip_pattern.recovery.iter().map(|x| format!("<li>{}</li>", escape_html(x))).collect::<String>(),
         );
         panes.push(AppPane::new("八维", stack_html));
 
         let rec_jobs = recommended_careers_for(kind);
-        let mut career_html = app_heading(
-            "CAREER",
-            "职业战略与推荐岗位",
-            career_profile_for(kind).mission_statement,
-        );
+        let cp = career_profile_for(kind);
+        let mut career_html = app_heading("CAREER", "职业战略与推荐岗位", cp.mission_statement);
         career_html.push_str("<div class=\"native-action-list\">");
         for j in rec_jobs {
             career_html.push_str(&format!(
@@ -619,6 +636,35 @@ pub fn render_type_page(
             ));
         }
         career_html.push_str("</div>");
+        if is_pro {
+            career_html.push_str(&format!(
+                "<h2 class=\"native-subtitle\">理想工作环境与求职战略</h2><div class=\"native-reading-list\"><article><h2>五维理想环境</h2><ul class=\"native-list\"><li><b>协作密度：</b>{}</li><li><b>自主度：</b>{}</li><li><b>反馈周期：</b>{}</li><li><b>层级容忍：</b>{}</li><li><b>变化节奏：</b>{}</li></ul></article><article><h2>领导、向上管理与面试谈薪</h2><p><b>领导风格：</b>{}</p><p><b>向上管理：</b>{}</p><p><b>简历与 STAR 面试：</b>{}</p><p><b>谈薪策略：</b>{}</p></article><article><h2>低风险转行微实验</h2><ul class=\"native-list\">{}</ul></article></div><h2 class=\"native-subtitle\">四大避坑岗位与重构</h2><div class=\"native-reading-list\">",
+                escape_html(cp.ideal_work_env.collaboration_density),
+                escape_html(cp.ideal_work_env.autonomy_need),
+                escape_html(cp.ideal_work_env.feedback_cycle),
+                escape_html(cp.ideal_work_env.hierarchy_tolerance),
+                escape_html(cp.ideal_work_env.change_cadence),
+                escape_html(cp.as_leader),
+                escape_html(cp.upward_management),
+                escape_html(cp.resume_and_interview),
+                escape_html(cp.negotiation_strategy),
+                cp.career_pivot_experiments.iter().map(|e| format!("<li>{}</li>", escape_html(e))).collect::<String>(),
+            ));
+            for pit in cp.pitfall_careers {
+                career_html.push_str(&format!(
+                    "<article><h2>避坑：{}</h2><p>{}</p><p><b>重构：</b>{}</p></article>",
+                    escape_html(pit.title),
+                    escape_html(pit.why_draining),
+                    escape_html(pit.crafting_fix)
+                ));
+            }
+            career_html.push_str("</div>");
+        } else {
+            career_html.push_str(&native_pro_lock(
+                FeatureGate::CareerExplorer,
+                &format!("/type/{kind}/career"),
+            ));
+        }
         panes.push(AppPane::new("职业", career_html));
 
         let mut famous_html = app_heading(
@@ -912,15 +958,15 @@ pub fn render_compatibility_page(
         "总分对称可解释，直指双方为何顺畅与为何踩雷。",
     );
     metrics.push_str("<div class=\"native-score-list\">");
-    for (label, value, focus) in [
-        ("沟通理解", pair.scores.conversation, "pair-comm"),
-        ("价值观协同", pair.scores.values, "pair-comm"),
-        ("日常节奏", pair.scores.daily, "pair-scenarios"),
-        ("能力互补", pair.scores.complement, "pair-collab"),
-        ("冲突修复", pair.scores.repair, "pair-repair"),
+    for (label, value, pane_idx, focus) in [
+        ("沟通理解", pair.scores.conversation, 2, "pair-comm"),
+        ("价值观协同", pair.scores.values, 2, "pair-comm"),
+        ("日常节奏", pair.scores.daily, 4, "pair-scenarios"),
+        ("能力互补", pair.scores.complement, 3, "pair-collab"),
+        ("冲突修复", pair.scores.repair, 5, "pair-repair"),
     ] {
         metrics.push_str(&format!(
-            "<button type=\"button\" data-native-open=\"2\" data-native-focus=\"{focus}\" aria-label=\"查看{label}解释\"><div><b>{label}</b><strong>{value} <small>解释 ›</small></strong></div><i><span style=\"width:{value}%\"></span></i></button>"
+            "<button type=\"button\" data-native-open=\"{pane_idx}\" data-native-focus=\"{focus}\" aria-label=\"查看{label}解释\"><div><b>{label}</b><strong>{value} <small>解释 ›</small></strong></div><i><span style=\"width:{value}%\"></span></i></button>"
         ));
     }
     metrics
@@ -1265,6 +1311,22 @@ pub fn render_team_page(
             ));
         }
         diag_body.push_str("</div>");
+        let active_team = selected_id
+            .and_then(|tid| teams.iter().find(|t| t.id == tid))
+            .or_else(|| {
+                if !from_circle && preview_members.is_none() {
+                    teams.first()
+                } else {
+                    None
+                }
+            });
+        if let Some(ws) = active_team {
+            diag_body.push_str(&format!(
+                r#"<form method="post" action="/team/delete" style="margin:8px 0 0"><input type="hidden" name="team_id" value="{}"><button class="native-secondary" type="submit">删除工作区「{}」</button></form>"#,
+                escape_html(&ws.id),
+                escape_html(&ws.name)
+            ));
+        }
     }
     if active_members.len() >= 2 {
         let an = analyze_team(&active_members);
@@ -1300,12 +1362,13 @@ pub fn render_team_page(
         "配置 2–8 人成员",
         "手工选型或从关系簿一键带入。",
     );
-    form_body.push_str(r#"<form class="native-filter-form" method="post" action="/team/analyze"><input name="team_name" maxlength="32" value="核心协作组" placeholder="工作区名称">"#);
+    form_body.push_str(r#"<a class="native-secondary" style="width:100%;margin-bottom:8px" href="/team?from_circle=1">从关系簿一键带入成员 →</a><form class="native-filter-form" method="post" action="/team/analyze"><input name="team_name" maxlength="32" value="核心协作组" placeholder="工作区名称">"#);
     for idx in 1..=8 {
         let ex = active_members.get(idx - 1);
         form_body.push_str(&format!(
-            r#"<div class="native-filter-row"><input name="member_name_{idx}" value="{}" placeholder="成员 {idx} 姓名"><select name="member_kind_{idx}"><option value="">— 空 —</option>"#,
-            escape_html(ex.map(|m| m.name.as_str()).unwrap_or(""))
+            r#"<div class="native-filter-row"><input name="member_name_{idx}" value="{}" placeholder="成员 {idx} 姓名"><input name="member_role_{idx}" value="{}" placeholder="角色（可选）"></div><select name="member_kind_{idx}"><option value="">— 成员 {idx} 类型（留空忽略） —</option>"#,
+            escape_html(ex.map(|m| m.name.as_str()).unwrap_or("")),
+            escape_html(ex.map(|m| m.role.as_str()).unwrap_or(""))
         ));
         for k in PERSONALITY_KINDS {
             let sel = if ex.map(|m| m.kind.as_str()) == Some(k) {
@@ -1315,7 +1378,7 @@ pub fn render_team_page(
             };
             form_body.push_str(&format!(r#"<option value="{k}"{sel}>{k}</option>"#));
         }
-        form_body.push_str("</select></div>");
+        form_body.push_str("</select>");
     }
     form_body.push_str(r#"<button class="native-primary" type="submit">即时分析团队</button><button class="native-secondary" type="submit" formaction="/team/save">保存到 SQLite</button></form>"#);
 
@@ -1363,6 +1426,17 @@ pub fn render_journal_page(
         &format!("{active_kind} 成长打卡（{done_count}/{}）", tasks.len()),
         "按人格定制的 12 项 30 天微实验与 3 项 90 天目标。",
     );
+    tasks_body.push_str(r#"<form class="native-filter-form" method="get" action="/journal"><div class="native-filter-row"><select name="kind">"#);
+    for k in PERSONALITY_KINDS {
+        let sel = if k == active_kind { " selected" } else { "" };
+        tasks_body.push_str(&format!(
+            r#"<option value="{k}"{sel}>{k} · {}</option>"#,
+            profile_for(k).name
+        ));
+    }
+    tasks_body.push_str(
+        r#"</select><button class="native-secondary" type="submit">切换清单</button></div></form>"#,
+    );
     if !is_pro {
         tasks_body.push_str(&native_pro_lock(FeatureGate::GrowthJournal, "/journal"));
     }
@@ -1402,7 +1476,17 @@ pub fn render_journal_page(
   <input name="title" maxlength="60" required placeholder="场景标题">
   <textarea name="body" required placeholder="发生了什么？什么触发了高能或消耗？"></textarea>
   <button class="native-primary" style="margin:0" type="submit">保存观察日记</button>
-</form><div class="native-reading-list">"#);
+</form>
+<div class="native-chip-row">
+  <a href="/journal?pane=1">全部</a>
+  <a href="/journal?category=career&pane=1">职业</a>
+  <a href="/journal?category=learning&pane=1">学习</a>
+  <a href="/journal?category=love&pane=1">爱情</a>
+  <a href="/journal?category=life&pane=1">生活</a>
+  <a href="/journal?category=friendship&pane=1">交友</a>
+  <a href="/journal?category=growth&pane=1">成长</a>
+</div>
+<div class="native-reading-list">"#);
     let notes = snapshot
         .map(|s| s.growth_notes.as_slice())
         .unwrap_or_default();
@@ -1412,11 +1496,12 @@ pub fn render_journal_page(
             .unwrap_or(true)
     }) {
         notes_body.push_str(&format!(
-            r#"<article><h2>{}</h2><p><span class="native-badge">{} · {}</span></p><p style="margin-top:6px">{}</p></article>"#,
+            r#"<article><h2>{}</h2><p><span class="native-badge">{} · {}</span></p><p style="margin-top:6px">{}</p><form method="post" action="/journal/delete-note" style="margin-top:8px"><input type="hidden" name="note_id" value="{}"><button class="native-secondary" type="submit">删除</button></form></article>"#,
             escape_html(&note.title),
             topic_label(&note.category),
             energy_level_label(&note.energy_level),
-            escape_html(&note.body)
+            escape_html(&note.body),
+            escape_html(&note.id)
         ));
     }
     notes_body.push_str("</div>");
@@ -1533,6 +1618,32 @@ pub fn render_theory_page() -> String {
             app_heading("MOST CONFUSED", "直觉 N 与知觉 P", "最常混淆的两个字母")
         ),
     ));
+    panes.push(AppPane::new(
+        "八维阴影",
+        format!(
+            "{}<div class=\"native-reading-list\"><article><h2>意识主栈（1–4 位）</h2><p>1 主导功能（天然高能）、2 辅助功能（平衡校准）、3 第三功能（中后期舒展）、4 劣势功能（压力薄弱区与成长杠杆）。</p></article><article><h2>阴影栈（5–8 位）</h2><p>5 对立面、6 批评父母、7 盲点/骗子、8 魔鬼功能，常在过度防御或极端透支时以无意识方式浮现。</p></article><article><h2>Loop 内耗循环</h2><p>高压下跳过健康的第 2 辅助功能，陷入 1-3 封闭自证循环；破局关键是主动重启第 2 辅助功能。</p></article><article><h2>Grip 高压抓握</h2><p>长期超载耗尽主栈能量后，第 4 劣势功能反常接管行为，需先降低外界刺激与身体降温。</p></article></div>",
+            app_heading("JUNGIAN 8 FUNCTIONS", "荣格八维、阴影与脱困", "理解深层认知动力学")
+        ),
+    ));
+    let mut facets_theory = app_heading(
+        "20 FACETS",
+        "20 项行为子维度说明",
+        "每个主维度拆分为 5 项日常行为侧面，解释同类型内部差异与反偏好特征。",
+    );
+    facets_theory.push_str("<div class=\"native-reading-list\">");
+    for f in &FACET_METAS {
+        facets_theory.push_str(&format!(
+            "<article><h2>{}（{} {} vs {} {}）</h2><p>{}</p></article>",
+            escape_html(f.name),
+            f.left_char,
+            escape_html(f.left_label),
+            f.right_char,
+            escape_html(f.right_label),
+            escape_html(f.summary)
+        ));
+    }
+    facets_theory.push_str("</div>");
+    panes.push(AppPane::new("20子维", facets_theory));
     render_page("理论说明", "types", None, panes)
 }
 
@@ -1697,7 +1808,7 @@ pub fn render_report_page(
     if let Some(id) = report_id {
         if is_pro {
             overview.push_str(&format!(
-                "<a href=\"/report/{id}/export.pdf\">导出 PDF</a><a href=\"/report/{id}/export.docx\">导出 Word</a>"
+                "<a href=\"/report/{id}/export.pdf\" download>导出 PDF</a><a href=\"/report/{id}/export.docx\" download>导出 Word</a>"
             ));
         } else {
             overview
@@ -1846,21 +1957,40 @@ pub fn render_report_page(
             escape_html(j.one_liner)
         ));
     }
-    career_pane.push_str(
-        "</div><h2 class=\"native-subtitle\">避坑岗位预警</h2><div class=\"native-reading-list\">",
-    );
-    for pit in career_prof.pitfall_careers {
+    if is_pro {
         career_pane.push_str(&format!(
-            "<article><h2>{}</h2><p>{}</p><p><b>重构：</b>{}</p></article>",
-            escape_html(pit.title),
-            escape_html(pit.why_draining),
-            escape_html(pit.crafting_fix)
+            "</div><h2 class=\"native-subtitle\">理想工作环境与求职战略</h2><div class=\"native-reading-list\"><article><h2>五维理想环境</h2><ul class=\"native-list\"><li><b>协作密度：</b>{}</li><li><b>自主度：</b>{}</li><li><b>反馈周期：</b>{}</li><li><b>层级容忍：</b>{}</li><li><b>变化节奏：</b>{}</li></ul></article><article><h2>领导、向上管理与面试谈薪</h2><p><b>领导风格：</b>{}</p><p><b>向上管理：</b>{}</p><p><b>简历与 STAR 面试：</b>{}</p><p><b>谈薪策略：</b>{}</p></article><article><h2>低风险转行微实验</h2><ul class=\"native-list\">{}</ul></article></div><h2 class=\"native-subtitle\">四大避坑岗位与重构</h2><div class=\"native-reading-list\">",
+            escape_html(career_prof.ideal_work_env.collaboration_density),
+            escape_html(career_prof.ideal_work_env.autonomy_need),
+            escape_html(career_prof.ideal_work_env.feedback_cycle),
+            escape_html(career_prof.ideal_work_env.hierarchy_tolerance),
+            escape_html(career_prof.ideal_work_env.change_cadence),
+            escape_html(career_prof.as_leader),
+            escape_html(career_prof.upward_management),
+            escape_html(career_prof.resume_and_interview),
+            escape_html(career_prof.negotiation_strategy),
+            career_prof
+                .career_pivot_experiments
+                .iter()
+                .map(|e| format!("<li>{}</li>", escape_html(e)))
+                .collect::<String>(),
         ));
+        for pit in career_prof.pitfall_careers {
+            career_pane.push_str(&format!(
+                "<article><h2>避坑：{}</h2><p>{}</p><p><b>重构：</b>{}</p></article>",
+                escape_html(pit.title),
+                escape_html(pit.why_draining),
+                escape_html(pit.crafting_fix)
+            ));
+        }
+        career_pane.push_str(&format!(
+            "</div><a class=\"native-primary\" href=\"/careers?kind={}\">进入 84+ 细分职业库 →</a>",
+            result.kind
+        ));
+    } else {
+        career_pane.push_str("</div>");
+        career_pane.push_str(&native_pro_lock(FeatureGate::CareerExplorer, "/careers"));
     }
-    career_pane.push_str(&format!(
-        "</div><a class=\"native-primary\" href=\"/careers?kind={}\">进入 84+ 细分职业库 →</a>",
-        result.kind
-    ));
 
     // Pane 7: Famous
     let mut famous_pane = app_heading("EXAMPLES", "代表人物解构", "仅作风格参考，不代表官方认证。");
@@ -1925,7 +2055,7 @@ pub fn render_report_page(
     let card_pane = if let Some(id) = report_id {
         if is_pro {
             format!(
-                "{}<img src=\"/report/{id}/card.svg\" alt=\"{} 人格名片\" style=\"width:100%;border-radius:12px;border:1px solid var(--line)\"><a class=\"native-primary\" href=\"/report/{id}/card.svg?download=1\">下载 / 分享高清名片 SVG</a>",
+                "{}<img src=\"/report/{id}/card.svg\" alt=\"{} 人格名片\" style=\"width:100%;border-radius:12px;border:1px solid var(--line)\"><a class=\"native-primary\" href=\"/report/{id}/card.svg?download=1\" download>下载 / 分享高清名片 SVG</a>",
                 app_heading("SHARE CARD", "高清人格名片海报", "1080×1920 自包含 SVG，内嵌原创动物化身。"),
                 result.kind
             )

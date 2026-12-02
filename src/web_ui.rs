@@ -4,7 +4,7 @@ use crate::account_store::{AccountSnapshot, TeamMember};
 use crate::assessment::{
     continuous_questions, dimension_interpretation, dimension_title, normalize_question_count,
     preference_clarity_copy, score, staged_questions_for_count, ResultModel, StagedQuestion,
-    CONTINUOUS_BASE_COUNT, CONTINUOUS_BATCH_SIZE,
+    CONTINUOUS_BASE_COUNT, CONTINUOUS_BATCH_SIZE, FACET_METAS,
 };
 use crate::content::{
     all_careers, analyze_pair, analyze_team, career_fit_for_type, career_profile_for,
@@ -906,8 +906,14 @@ pub fn render_report_page(
             ));
         }
         html.push_str(&format!(
-            r#"</div><p style="margin-top:14px"><a class="primary" href="/careers?kind={}">进入 84+ 细分职业库筛选 {} 岗位 →</a></p>"#,
-            result.kind, result.kind
+            r#"</div><h3 style="margin-top:18px">3 个低风险转行 / 副业试错微实验</h3><ul class="clean-list">{}</ul><p style="margin-top:14px"><a class="primary" href="/careers?kind={}">进入 84+ 细分职业库筛选 {} 岗位 →</a></p>"#,
+            career_prof
+                .career_pivot_experiments
+                .iter()
+                .map(|e| format!("<li>{}</li>", escape_html(e)))
+                .collect::<String>(),
+            result.kind,
+            result.kind
         ));
     } else {
         html.push_str(&pro_lock_card(FeatureGate::CareerExplorer, "/careers"));
@@ -1159,15 +1165,20 @@ pub fn render_accounts_page(
   <h2>全量 JSON 备份导出与校验恢复</h2>
   <p>更换设备或重装前可一键导出全部档案、测评、关系簿、团队、打卡与观察日记为 JSON；导入时严格校验字段白名单，损坏 JSON 不会影响当前库。</p>
   <div class="hero-actions" style="margin:12px 0">
-    <a class="primary" href="/accounts/backup.json">下载全量备份 (.json)</a>
+    <a class="primary" href="/accounts/backup.json" download>下载全量备份 (.json)</a>
   </div>
   <form class="form-grid" method="post" action="/accounts/restore">
     <div class="form-field">
-      <label for="backup-json">粘贴备份 JSON 内容导入恢复</label>
+      <label for="web-backup-file">从本地选择备份文件（.json）自动填入</label>
+      <input id="web-backup-file" type="file" accept=".json,application/json">
+    </div>
+    <div class="form-field">
+      <label for="backup-json">或粘贴备份 JSON 内容导入恢复</label>
       <textarea id="backup-json" name="backup_json" required placeholder='{"format":"mbti-local-backup", ...}'></textarea>
     </div>
     <button type="submit">校验并安全导入恢复</button>
   </form>
+  <script>document.getElementById('web-backup-file')?.addEventListener('change',e=>{const f=e.target.files?.[0];if(!f)return;const r=new FileReader();r.onload=()=>{const ta=document.getElementById('backup-json');if(ta)ta.value=String(r.result||'');};r.readAsText(f);});</script>
 </article></div></main>"#);
     html.push_str(shell_end());
     html
@@ -1189,11 +1200,18 @@ pub fn render_types_page() -> String {
   </div>
   <div class="atlas-board" role="img" aria-label="16 型原创动物化身图谱"></div>
 </section>
+<div class="badge-row" id="role-filter-bar" style="margin:16px 0 18px">
+  <button type="button" class="type-chip primary" data-role-filter="all">全部 16 型</button>
+  <button type="button" class="type-chip analysts" data-role-filter="analysts">分析家 NT</button>
+  <button type="button" class="type-chip diplomats" data-role-filter="diplomats">外交家 NF</button>
+  <button type="button" class="type-chip sentinels" data-role-filter="sentinels">守卫者 SJ</button>
+  <button type="button" class="type-chip explorers" data-role-filter="explorers">探险家 SP</button>
+</div>
 <section class="type-catalog">"#);
     for kind in PERSONALITY_KINDS {
         let p = profile_for(kind);
         html.push_str(&format!(
-            r#"<a class="type-tile {}" href="/type/{kind}">
+            r#"<a class="type-tile {}" data-role="{}" href="/type/{kind}">
   <img src="{}" alt="{kind} {}" style="width:100%;aspect-ratio:1;border-radius:18px;object-fit:cover">
   <div>
     <span>{} · {}</span>
@@ -1203,6 +1221,7 @@ pub fn render_types_page() -> String {
   </div>
 </a>"#,
             role_class(kind),
+            role_class(kind),
             avatar_url(kind),
             escape_html(p.avatar_name),
             escape_html(p.role),
@@ -1211,7 +1230,7 @@ pub fn render_types_page() -> String {
             escape_html(p.tagline)
         ));
     }
-    html.push_str("</section></main>");
+    html.push_str(r#"</section><script>document.querySelectorAll('[data-role-filter]').forEach(btn=>btn.addEventListener('click',()=>{const r=btn.dataset.roleFilter;document.querySelectorAll('[data-role-filter]').forEach(b=>b.classList.toggle('primary',b===btn));document.querySelectorAll('.type-tile').forEach(card=>{card.style.display=(r==='all'||card.dataset.role===r)?'':'none';});}));</script></main>"#);
     html.push_str(shell_end());
     html
 }
@@ -1386,11 +1405,18 @@ pub fn render_type_page(
       <section class="grip-card"><h3>{}</h3><p>{}</p><p><b>诱因：</b>{}</p><ul class="clean-list">{}</ul></section>
     </div>
   </article>
-  <article class="story-card wide"><span class="card-index">07</span><h3>职业战略与适配细分岗位</h3>
+  <article class="story-card wide"><span class="card-index">07</span><h3>职业战略、适配细分岗位与避坑预警</h3>
     <p>{}</p>
     <div class="badge-row" style="margin:10px 0 14px">{}</div>
     <p><b>沟通口诀：</b>{} · <b>团队定位：</b>{}</p>
-    <a class="primary" href="/type/{kind}/career">阅读 {kind} 完整职业与面试专栏 →</a>
+    <div class="deep-grid" style="margin:14px 0">
+      <section><h3>理想环境标尺</h3><ul class="clean-list"><li><b>协作密度：</b>{}</li><li><b>自主度：</b>{}</li><li><b>反馈周期：</b>{}</li></ul></section>
+      <section><h3>高消耗避坑方向</h3><ul class="clean-list">{}</ul></section>
+    </div>
+    <div class="hero-actions">
+      <a class="primary" href="/type/{kind}/career">阅读 {kind} 完整职业与面试专栏 →</a>
+      <a href="/careers?kind={kind}">浏览 {kind} 适配岗位说明书</a>
+    </div>
   </article>
   <article class="story-card wide"><span class="card-index">08</span><h3>古今中外代表人物解构</h3>
     <div class="famous-grid">{}</div>
@@ -1436,6 +1462,14 @@ pub fn render_type_page(
                 .collect::<String>(),
             escape_html(p.communication.motto),
             escape_html(p.workplace_role),
+            escape_html(career_prof.ideal_work_env.collaboration_density),
+            escape_html(career_prof.ideal_work_env.autonomy_need),
+            escape_html(career_prof.ideal_work_env.feedback_cycle),
+            career_prof
+                .pitfall_careers
+                .iter()
+                .map(|pit| format!("<li><b>{}</b>：{}</li>", escape_html(pit.title), escape_html(pit.why_draining)))
+                .collect::<String>(),
             p.famous_figures
                 .iter()
                 .map(|f| format!(r#"<div class="famous-card"><b>{}</b><small>{}</small><p>{}</p></div>"#, escape_html(f.name), escape_html(f.domain), escape_html(f.analysis)))
@@ -2228,13 +2262,29 @@ pub fn render_team_page(
 </section>"#);
 
     if !teams.is_empty() {
-        html.push_str(r#"<div class="badge-row" style="margin-bottom:14px"><span style="font-size:12px;font-weight:850;color:var(--muted)">已保存工作区：</span>"#);
+        html.push_str(r#"<div class="badge-row" style="margin-bottom:14px;align-items:center"><span style="font-size:12px;font-weight:850;color:var(--muted)">已保存工作区：</span>"#);
         for t in teams {
             html.push_str(&format!(
                 r#"<a class="type-chip diplomats" href="/team?id={}">{}（{}人）</a>"#,
                 escape_html(&t.id),
                 escape_html(&t.name),
                 t.members.len()
+            ));
+        }
+        let active_team = selected_id
+            .and_then(|tid| teams.iter().find(|t| t.id == tid))
+            .or_else(|| {
+                if !from_circle && preview_members.is_none() {
+                    teams.first()
+                } else {
+                    None
+                }
+            });
+        if let Some(ws) = active_team {
+            html.push_str(&format!(
+                r#"<form method="post" action="/team/delete" style="margin:0"><input type="hidden" name="team_id" value="{}"><button type="submit">删除当前工作区「{}」</button></form>"#,
+                escape_html(&ws.id),
+                escape_html(&ws.name)
             ));
         }
         html.push_str("</div>");
@@ -2475,6 +2525,7 @@ pub fn render_journal_page(
   <a class="type-chip" href="/journal?category=learning">学习</a>
   <a class="type-chip" href="/journal?category=love">爱情</a>
   <a class="type-chip" href="/journal?category=life">生活</a>
+  <a class="type-chip" href="/journal?category=friendship">交友</a>
   <a class="type-chip" href="/journal?category=growth">成长</a>
 </div>
 <div class="form-grid">"#);
@@ -2622,7 +2673,23 @@ pub fn render_theory_page() -> String {
     <section><h3>Loop 内耗循环（1-3 跳过 2）</h3><p>压力下跳过健康的辅助功能，陷入第一与第三功能的封闭自我强化，破局关键在于主动重启第二辅助功能。</p></section>
     <section><h3>Grip 高压抓握（第 4 功能接管）</h3><p>长期超载耗尽主栈能量后，最不熟练的劣势功能反常接管行为，表现出与平时截然相反的失控反应，需先身体降温恢复。</p></section>
   </div>
-</section></main>"#);
+</section>
+<section class="card" style="margin-top:24px">
+  <h2>20 项行为子维度完整说明（类 Step-II 剖面）</h2>
+  <p>每组主维度进一步拆为 5 项日常行为侧面，用于解释为什么同为某一类型的人也会有截然不同的表达风格，并识别你的「反偏好独特亮点」。</p>
+  <div class="trait-grid" style="margin-top:14px">"#);
+    for f in &FACET_METAS {
+        html.push_str(&format!(
+            r#"<div class="trait-box"><h3>{}（{} {} vs {} {}）</h3><p>{}</p></div>"#,
+            escape_html(f.name),
+            f.left_char,
+            escape_html(f.left_label),
+            f.right_char,
+            escape_html(f.right_label),
+            escape_html(f.summary),
+        ));
+    }
+    html.push_str("</div></section></main>");
     html.push_str(shell_end());
     html
 }
