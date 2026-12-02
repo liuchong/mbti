@@ -72,11 +72,24 @@ pub struct TeamWorkspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrowthPlan {
+    pub account_id: String,
+    pub kind: String,
+    pub started_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrowthCheckin {
     pub account_id: String,
     pub kind: String,
     pub task_id: String,
     pub completed: bool,
+    #[serde(default)]
+    pub proof_note: String,
+    #[serde(default)]
+    pub feeling: String,
+    #[serde(default)]
+    pub completed_at: i64,
     pub updated_at: i64,
 }
 
@@ -101,6 +114,8 @@ pub struct AccountBackupBundle {
     pub drafts: Vec<AssessmentDraft>,
     pub circle_contacts: Vec<CircleContact>,
     pub teams: Vec<TeamWorkspace>,
+    #[serde(default)]
+    pub growth_plans: Vec<GrowthPlan>,
     pub growth_checkins: Vec<GrowthCheckin>,
     pub growth_notes: Vec<GrowthNote>,
 }
@@ -114,6 +129,7 @@ pub struct AccountSnapshot {
     pub drafts: Vec<AssessmentDraft>,
     pub circle_contacts: Vec<CircleContact>,
     pub teams: Vec<TeamWorkspace>,
+    pub growth_plans: Vec<GrowthPlan>,
     pub growth_checkins: Vec<GrowthCheckin>,
     pub growth_notes: Vec<GrowthNote>,
 }
@@ -156,12 +172,16 @@ pub trait AccountRepository {
         members: &[TeamMember],
     ) -> rusqlite::Result<TeamWorkspace>;
     fn delete_team_workspace(&self, account_id: &str, team_id: &str) -> rusqlite::Result<()>;
-    fn toggle_growth_checkin(
+    fn start_growth_plan(&self, account_id: &str, kind: &str) -> rusqlite::Result<GrowthPlan>;
+    fn reset_growth_plan(&self, account_id: &str, kind: &str) -> rusqlite::Result<()>;
+    fn record_growth_checkin(
         &self,
         account_id: &str,
         kind: &str,
         task_id: &str,
         completed: bool,
+        proof_note: &str,
+        feeling: &str,
     ) -> rusqlite::Result<()>;
     fn add_growth_note(
         &self,
@@ -276,11 +296,20 @@ impl SqliteAccountRepository {
              );
              CREATE INDEX IF NOT EXISTS team_workspaces_account
                ON team_workspaces(account_id, updated_at DESC);
+             CREATE TABLE IF NOT EXISTS growth_plans (
+               account_id TEXT NOT NULL REFERENCES local_accounts(id) ON DELETE CASCADE,
+               kind TEXT NOT NULL,
+               started_at INTEGER NOT NULL,
+               PRIMARY KEY(account_id, kind)
+             );
              CREATE TABLE IF NOT EXISTS growth_checkins (
                account_id TEXT NOT NULL REFERENCES local_accounts(id) ON DELETE CASCADE,
                kind TEXT NOT NULL,
                task_id TEXT NOT NULL,
                completed INTEGER NOT NULL DEFAULT 0,
+               proof_note TEXT NOT NULL DEFAULT '',
+               feeling TEXT NOT NULL DEFAULT '',
+               completed_at INTEGER NOT NULL DEFAULT 0,
                updated_at INTEGER NOT NULL,
                PRIMARY KEY(account_id, kind, task_id)
              );
@@ -319,6 +348,7 @@ impl SqliteAccountRepository {
                UNIQUE(entity_type, entity_id, revision)
              );",
         )?;
+        ensure_growth_checkin_columns(&tx)?;
         ensure_default_account(&tx)?;
         tx.commit()
     }
@@ -471,7 +501,19 @@ impl SqliteAccountRepository {
 
         let mut stmt = connection
             .prepare(
-                "SELECT account_id, kind, task_id, completed, updated_at
+                "SELECT account_id, kind, started_at
+                 FROM growth_plans ORDER BY account_id, kind",
+            )
+            .map_err(|e| e.to_string())?;
+        let growth_plans = stmt
+            .query_map([], growth_plan_from_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt = connection
+            .prepare(
+                "SELECT account_id, kind, task_id, completed, proof_note, feeling, completed_at, updated_at
                  FROM growth_checkins ORDER BY account_id, kind, task_id",
             )
             .map_err(|e| e.to_string())?;
@@ -502,6 +544,7 @@ impl SqliteAccountRepository {
             drafts,
             circle_contacts,
             teams,
+            growth_plans,
             growth_checkins,
             growth_notes,
         };
@@ -653,20 +696,41 @@ impl SqliteAccountRepository {
             summary.teams_imported += 1;
         }
 
+        for plan in &bundle.growth_plans {
+            if !valid_entity_id(&plan.account_id) || !is_valid_kind(&plan.kind) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO growth_plans(account_id,kind,started_at)
+                 VALUES(?1,?2,?3)
+                 ON CONFLICT(account_id,kind) DO UPDATE SET
+                   started_at=MIN(growth_plans.started_at, excluded.started_at)",
+                params![plan.account_id, plan.kind, plan.started_at],
+            )
+            .map_err(|e| format!("import growth plan: {e}"))?;
+        }
+
         for checkin in &bundle.growth_checkins {
             if !valid_entity_id(&checkin.account_id) || !is_valid_kind(&checkin.kind) {
                 continue;
             }
             tx.execute(
-                "INSERT INTO growth_checkins(account_id,kind,task_id,completed,updated_at)
-                 VALUES(?1,?2,?3,?4,?5)
+                "INSERT INTO growth_checkins(account_id,kind,task_id,completed,proof_note,feeling,completed_at,updated_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
                  ON CONFLICT(account_id,kind,task_id) DO UPDATE SET
-                   completed=excluded.completed,updated_at=excluded.updated_at",
+                   completed=excluded.completed,
+                   proof_note=excluded.proof_note,
+                   feeling=excluded.feeling,
+                   completed_at=excluded.completed_at,
+                   updated_at=excluded.updated_at",
                 params![
                     checkin.account_id,
                     checkin.kind,
                     normalize_short(&checkin.task_id, 40, "task"),
                     if checkin.completed { 1 } else { 0 },
+                    normalize_text(&checkin.proof_note, 400),
+                    normalize_feeling(&checkin.feeling),
+                    checkin.completed_at,
                     checkin.updated_at,
                 ],
             )
@@ -770,7 +834,15 @@ impl AccountRepository for SqliteAccountRepository {
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut statement = connection.prepare(
-            "SELECT account_id, kind, task_id, completed, updated_at
+            "SELECT account_id, kind, started_at
+             FROM growth_plans WHERE account_id=?1 ORDER BY kind",
+        )?;
+        let growth_plans = statement
+            .query_map(params![active_id], growth_plan_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut statement = connection.prepare(
+            "SELECT account_id, kind, task_id, completed, proof_note, feeling, completed_at, updated_at
              FROM growth_checkins WHERE account_id=?1 ORDER BY kind, task_id",
         )?;
         let growth_checkins = statement
@@ -793,6 +865,7 @@ impl AccountRepository for SqliteAccountRepository {
             drafts,
             circle_contacts,
             teams,
+            growth_plans,
             growth_checkins,
             growth_notes,
         })
@@ -1032,13 +1105,7 @@ impl AccountRepository for SqliteAccountRepository {
         Ok(())
     }
 
-    fn toggle_growth_checkin(
-        &self,
-        account_id: &str,
-        kind: &str,
-        task_id: &str,
-        completed: bool,
-    ) -> rusqlite::Result<()> {
+    fn start_growth_plan(&self, account_id: &str, kind: &str) -> rusqlite::Result<GrowthPlan> {
         if !is_valid_kind(kind) {
             return Err(rusqlite::Error::InvalidParameterName(
                 "invalid personality kind".to_string(),
@@ -1047,15 +1114,89 @@ impl AccountRepository for SqliteAccountRepository {
         let connection = self.open()?;
         let now = unix_time();
         connection.execute(
-            "INSERT INTO growth_checkins(account_id,kind,task_id,completed,updated_at)
-             VALUES(?1,?2,?3,?4,?5)
+            "INSERT OR IGNORE INTO growth_plans(account_id,kind,started_at)
+             VALUES(?1,?2,?3)",
+            params![account_id, kind, now],
+        )?;
+        connection.query_row(
+            "SELECT account_id, kind, started_at FROM growth_plans WHERE account_id=?1 AND kind=?2",
+            params![account_id, kind],
+            growth_plan_from_row,
+        )
+    }
+
+    fn reset_growth_plan(&self, account_id: &str, kind: &str) -> rusqlite::Result<()> {
+        if !is_valid_kind(kind) {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "invalid personality kind".to_string(),
+            ));
+        }
+        let mut connection = self.open()?;
+        let tx = connection.transaction()?;
+        let now = unix_time();
+        tx.execute(
+            "DELETE FROM growth_checkins WHERE account_id=?1 AND kind=?2",
+            params![account_id, kind],
+        )?;
+        tx.execute(
+            "INSERT INTO growth_plans(account_id,kind,started_at) VALUES(?1,?2,?3)
+             ON CONFLICT(account_id,kind) DO UPDATE SET started_at=excluded.started_at",
+            params![account_id, kind, now],
+        )?;
+        tx.commit()
+    }
+
+    fn record_growth_checkin(
+        &self,
+        account_id: &str,
+        kind: &str,
+        task_id: &str,
+        completed: bool,
+        proof_note: &str,
+        feeling: &str,
+    ) -> rusqlite::Result<()> {
+        if !is_valid_kind(kind) {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "invalid personality kind".to_string(),
+            ));
+        }
+        let connection = self.open()?;
+        let now = unix_time();
+        if completed {
+            connection.execute(
+                "INSERT OR IGNORE INTO growth_plans(account_id,kind,started_at)
+                 VALUES(?1,?2,?3)",
+                params![account_id, kind, now],
+            )?;
+        }
+        let clean_proof = if completed {
+            normalize_text(proof_note, 400)
+        } else {
+            String::new()
+        };
+        let clean_feeling = if completed {
+            normalize_feeling(feeling).to_string()
+        } else {
+            String::new()
+        };
+        let completed_at = if completed { now } else { 0 };
+        connection.execute(
+            "INSERT INTO growth_checkins(account_id,kind,task_id,completed,proof_note,feeling,completed_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
              ON CONFLICT(account_id,kind,task_id) DO UPDATE SET
-               completed=excluded.completed,updated_at=excluded.updated_at",
+               completed=excluded.completed,
+               proof_note=excluded.proof_note,
+               feeling=excluded.feeling,
+               completed_at=excluded.completed_at,
+               updated_at=excluded.updated_at",
             params![
                 account_id,
                 kind,
                 normalize_short(task_id, 40, "task"),
                 if completed { 1 } else { 0 },
+                clean_proof,
+                clean_feeling,
+                completed_at,
                 now,
             ],
         )?;
@@ -1218,14 +1359,64 @@ fn team_workspace_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TeamWork
     })
 }
 
+fn ensure_growth_checkin_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let mut existing = std::collections::HashSet::new();
+    {
+        let mut stmt = tx.prepare("PRAGMA table_info(growth_checkins)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for col in rows {
+            existing.insert(col?);
+        }
+    }
+    if !existing.contains("proof_note") {
+        tx.execute(
+            "ALTER TABLE growth_checkins ADD COLUMN proof_note TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !existing.contains("feeling") {
+        tx.execute(
+            "ALTER TABLE growth_checkins ADD COLUMN feeling TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !existing.contains("completed_at") {
+        tx.execute(
+            "ALTER TABLE growth_checkins ADD COLUMN completed_at INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn growth_plan_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrowthPlan> {
+    Ok(GrowthPlan {
+        account_id: row.get(0)?,
+        kind: row.get(1)?,
+        started_at: row.get(2)?,
+    })
+}
+
 fn growth_checkin_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrowthCheckin> {
     Ok(GrowthCheckin {
         account_id: row.get(0)?,
         kind: row.get(1)?,
         task_id: row.get(2)?,
         completed: row.get::<_, i64>(3)? != 0,
-        updated_at: row.get(4)?,
+        proof_note: row.get(4)?,
+        feeling: row.get(5)?,
+        completed_at: row.get(6)?,
+        updated_at: row.get(7)?,
     })
+}
+
+fn normalize_feeling(raw: &str) -> &'static str {
+    match raw.trim() {
+        "great" => "great",
+        "stretched" => "stretched",
+        "retry" => "retry",
+        _ => "great",
+    }
 }
 
 fn growth_note_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrowthNote> {

@@ -345,15 +345,104 @@ fn unified_sqlite_backup_entitlements_and_live_http() {
     );
     assert_eq!(save_team.status, 303);
 
-    let checkin = http_request(
+    // 3b. Test phased 90-day growth plan & verification safeguards
+    let start_plan = http_request(
         port,
         "POST",
-        "/journal/checkin",
-        Some("kind=INTP&task_id=intp-d30-1&completed=1"),
+        "/journal/start",
+        Some("kind=INTP"),
         None,
         "Mozilla/5.0",
     );
-    assert_eq!(checkin.status, 303);
+    assert_eq!(start_plan.status, 303);
+    assert_eq!(
+        start_plan.headers.get("location").map(String::as_str),
+        Some("/journal?kind=INTP&notice=started")
+    );
+
+    // Safeguard: short proof (< 8 chars) MUST be rejected
+    let short_proof = http_request(
+        port,
+        "POST",
+        "/journal/checkin",
+        Some("kind=INTP&task_id=d30_w1_1&completed=1&proof_note=done&feeling=great"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(short_proof.status, 303);
+    assert_eq!(
+        short_proof.headers.get("location").map(String::as_str),
+        Some("/journal?kind=INTP&notice=need_proof")
+    );
+
+    // Safeguard: Week 2 task MUST be rejected while Week 1 has < 2 completed items
+    let locked_w2 = http_request(
+        port,
+        "POST",
+        "/journal/checkin",
+        Some("kind=INTP&task_id=d30_w2_1&completed=1&proof_note=Completed+a+real+collaborative+step+with+feedback&feeling=great"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(locked_w2.status, 303);
+    assert_eq!(
+        locked_w2.headers.get("location").map(String::as_str),
+        Some("/journal?kind=INTP&notice=locked")
+    );
+
+    // Complete 2 items in Week 1 with valid >= 8 char proof + sync_note=1
+    let checkin1 = http_request(
+        port,
+        "POST",
+        "/journal/checkin",
+        Some("kind=INTP&task_id=d30_w1_1&completed=1&proof_note=Shipped+draft+v1+and+gathered+teammate+feedback&feeling=great&sync_note=1"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(checkin1.status, 303);
+    assert_eq!(
+        checkin1.headers.get("location").map(String::as_str),
+        Some("/journal?kind=INTP&notice=checked")
+    );
+
+    let checkin2 = http_request(
+        port,
+        "POST",
+        "/journal/checkin",
+        Some("kind=INTP&task_id=d30_w1_2&completed=1&proof_note=Blocked+25+minutes+and+finished+core+module+outline&feeling=stretched"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(checkin2.status, 303);
+    assert_eq!(
+        checkin2.headers.get("location").map(String::as_str),
+        Some("/journal?kind=INTP&notice=checked")
+    );
+
+    // Now Week 2 unlocks and accepts a real verified check-in!
+    let checkin_w2 = http_request(
+        port,
+        "POST",
+        "/journal/checkin",
+        Some("kind=INTP&task_id=d30_w2_1&completed=1&proof_note=Shared+concise+3+line+progress+note+before+meeting&feeling=great"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(checkin_w2.status, 303);
+    assert_eq!(
+        checkin_w2.headers.get("location").map(String::as_str),
+        Some("/journal?kind=INTP&notice=checked")
+    );
+
+    let journal_web = http_request(port, "GET", "/journal?kind=INTP", None, None, "Mozilla/5.0");
+    assert_eq!(journal_web.status, 200);
+    let journal_html = journal_web.text();
+    assert!(
+        journal_html.contains("进行中 · 第 1 天")
+            && journal_html.contains("Shipped draft v1")
+            && journal_html.contains("需先完成「第 2 周」至少 2 项"),
+        "Journal page should show active day, saved proof quote, and Week 3 lock reason"
+    );
 
     let note = http_request(
         port,
@@ -478,14 +567,20 @@ fn unified_sqlite_backup_entitlements_and_live_http() {
     assert_eq!(summary.assessments_imported, 1);
     assert_eq!(summary.contacts_imported, 2);
     assert_eq!(summary.teams_imported, 1);
-    assert_eq!(summary.checkins_imported, 1);
-    assert_eq!(summary.notes_imported, 1);
+    assert_eq!(summary.checkins_imported, 3);
+    assert_eq!(summary.notes_imported, 2);
 
     let snap2 = repo2.snapshot().expect("snapshot restored db");
     assert_eq!(snap2.assessments.len(), 1);
     assert_eq!(snap2.circle_contacts.len(), 2);
     assert_eq!(snap2.teams.len(), 1);
-    assert_eq!(snap2.growth_notes.len(), 1);
+    assert_eq!(snap2.growth_plans.len(), 1);
+    assert_eq!(snap2.growth_checkins.len(), 3);
+    assert!(snap2.growth_checkins.iter().any(|c| c.task_id == "d30_w1_1"
+        && c.proof_note.contains("Shipped draft v1")
+        && c.feeling == "great"
+        && c.completed_at > 0));
+    assert_eq!(snap2.growth_notes.len(), 2);
 
     // 6. Switch to Free mode via /pro/mode and verify Free/Pro gates
     let to_free = http_request(
@@ -1041,4 +1136,69 @@ fn font_zero_missing_glyphs_and_export_size_and_cache() {
         cached_export_in_dir(&cache_dir, "infj-cachetest", &result, "pdf").expect("cached export");
     assert_eq!(first_pdf, second_pdf);
     let _ = fs::remove_dir_all(&cache_dir);
+}
+
+// ============================================================================
+// Upgrade Safety: Legacy 5-column growth_checkins SQLite table migrates cleanly
+// ============================================================================
+#[test]
+fn legacy_growth_checkins_schema_migrates_cleanly() {
+    let dir = make_temp_dir("legacy-migrate");
+    let db_path = dir.join("mbti-profiles.sqlite3");
+
+    // Simulate pre-upgrade device DB with legacy 5-column growth_checkins table
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
+        conn.execute_batch(
+            "CREATE TABLE local_accounts (
+               id TEXT PRIMARY KEY,
+               display_name TEXT NOT NULL,
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL,
+               revision INTEGER NOT NULL DEFAULT 1
+             );
+             CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE growth_checkins (
+               account_id TEXT NOT NULL,
+               kind TEXT NOT NULL,
+               task_id TEXT NOT NULL,
+               completed INTEGER NOT NULL DEFAULT 1,
+               updated_at INTEGER NOT NULL,
+               PRIMARY KEY (account_id, kind, task_id)
+             );
+             INSERT INTO local_accounts VALUES ('acc-legacy', '旧档案', 1700000000, 1700000000, 1);
+             INSERT INTO app_state VALUES ('active_account_id', 'acc-legacy');
+             INSERT INTO growth_checkins VALUES ('acc-legacy', 'INTP', 'd30_w1_1', 1, 1700000100);",
+        )
+        .expect("seed legacy schema");
+    }
+
+    let repo = SqliteAccountRepository::new(&db_path);
+    repo.initialize().expect("migrate legacy db cleanly");
+    let snap = repo.snapshot().expect("snapshot migrated db");
+    assert_eq!(snap.active.id, "acc-legacy");
+    assert_eq!(snap.growth_checkins.len(), 1);
+    assert_eq!(snap.growth_checkins[0].task_id, "d30_w1_1");
+    assert!(snap.growth_checkins[0].completed);
+    assert_eq!(snap.growth_checkins[0].proof_note, "");
+
+    // Recording a new verified check-in on the migrated DB works seamlessly
+    repo.record_growth_checkin(
+        "acc-legacy",
+        "INTP",
+        "d30_w1_2",
+        true,
+        "完成了第一周第二项练习并且整理了复盘记录",
+        "great",
+    )
+    .expect("record verified check-in on migrated db");
+    let snap_after = repo.snapshot().expect("snapshot after new checkin");
+    assert_eq!(snap_after.growth_plans.len(), 1);
+    assert_eq!(snap_after.growth_checkins.len(), 2);
+    assert!(snap_after
+        .growth_checkins
+        .iter()
+        .any(|c| c.task_id == "d30_w1_2" && c.completed_at > 0 && c.feeling == "great"));
+
+    let _ = fs::remove_dir_all(&dir);
 }

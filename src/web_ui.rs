@@ -8,10 +8,12 @@ use crate::assessment::{
 };
 use crate::content::{
     all_careers, analyze_pair, analyze_team, career_fit_for_type, career_profile_for,
-    category_label, compare_types, energy_level_label, filter_careers, growth_tasks_for,
-    profile_for, ranked_compatibility_groups, recommended_careers_for, relation_role_label,
-    role_class, topic_content, topic_label, valid_kind, CareerEntry, TopicDomain,
-    CAREER_CATEGORIES, CONFUSING_PRESETS, PERSONALITY_KINDS,
+    category_label, checkin_feeling_label, compare_types, energy_level_label, filter_careers,
+    format_cn_date, growth_stage_lock_reason, growth_task_lock_reason, growth_tasks_for,
+    plan_day_number, profile_for, ranked_compatibility_groups, recommended_careers_for,
+    relation_role_label, role_class, topic_content, topic_label, valid_kind, CareerEntry,
+    TopicDomain, CAREER_CATEGORIES, CONFUSING_PRESETS, GROWTH_STAGE_GROUPS,
+    MIN_CHECKIN_PROOF_CHARS, PERSONALITY_KINDS,
 };
 use crate::entitlement::{
     commercial_plans, EntitlementSnapshot, FeatureGate, PlanTier, FREE_CIRCLE_LIMIT,
@@ -2426,6 +2428,7 @@ pub fn render_journal_page(
     entitlement: &EntitlementSnapshot,
     kind_override: Option<&str>,
     category_filter: Option<&str>,
+    notice: Option<&str>,
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
     let active_kind = kind_override
@@ -2437,33 +2440,45 @@ pub fn render_journal_page(
         })
         .unwrap_or("INTP");
     let tasks = growth_tasks_for(active_kind);
-    let done_set: HashSet<String> = snapshot
+    let checkin_map: HashMap<&str, &crate::account_store::GrowthCheckin> = snapshot
         .map(|s| {
             s.growth_checkins
                 .iter()
                 .filter(|c| c.kind == active_kind && c.completed)
-                .map(|c| c.task_id.clone())
+                .map(|c| (c.task_id.as_str(), c))
                 .collect()
         })
         .unwrap_or_default();
+    let done_set: HashSet<String> = checkin_map.keys().map(|k| (*k).to_string()).collect();
     let done_count = tasks
         .iter()
         .filter(|t| done_set.contains(t.task_id))
         .count();
     let pct = (done_count * 100) / tasks.len().max(1);
 
+    let now_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    let today_str = format_cn_date(now_ts);
+    let today_count = checkin_map
+        .values()
+        .filter(|c| format_cn_date(c.completed_at) == today_str)
+        .count();
+    let plan = snapshot.and_then(|s| s.growth_plans.iter().find(|p| p.kind == active_kind));
+
     let mut html = shell_start(
-        &format!("{active_kind} 30/90 天成长打卡与观察日记"),
+        &format!("{active_kind} 90 天分阶段成长计划与观察日记"),
         Some(entitlement),
     );
     html.push_str(&format!(
         r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">30 / 90 DAY GROWTH JOURNAL · SQLITE</p>
-  <h1>{active_kind} 专属成长打卡与观察日记</h1>
-  <p>完成度：<b>{done_count} / {}（{pct}%）</b>。把抽象的人格建议拆成 15 项可勾选微实验，并记录你的高能与消耗观察日记。</p>
+  <p class="eyebrow">90-DAY PHASED GROWTH PLAN · SQLITE</p>
+  <h1>{active_kind} 90 天分阶段成长计划与观察日记</h1>
+  <p>总进度：<b>{done_count} / {}（{pct}%）</b>。这不是可以随便乱点的列表——按周顺序解锁、每项打卡必须填写至少 {MIN_CHECKIN_PROOF_CHARS} 字的真实完成记录与感受。</p>
   <form class="filter-bar" method="get" action="/journal" style="margin-top:14px">
-    <label style="font-size:13px;font-weight:850">切换人格任务清单：</label>
+    <label style="font-size:13px;font-weight:850">切换人格计划：</label>
     <select name="kind">"#,
         tasks.len()
     ));
@@ -2476,41 +2491,182 @@ pub fn render_journal_page(
     }
     html.push_str(r#"</select><button type="submit">切换清单</button></form></section>"#);
 
+    if let Some(code) = notice {
+        let (is_warn, msg) = match code {
+            "checked" => (false, "✓ 已保存本次打卡与完成凭证！"),
+            "unchecked" => (false, "已撤回该项打卡记录。"),
+            "started" => (false, "✓ 已启动本计划，从第 1 天第 1 周开始！"),
+            "reset" => (false, "已清空本类型打卡记录，重新从第 1 天开始。"),
+            "need_proof" => (
+                true,
+                "⚠ 打卡未通过：请写下至少 8 个字的具体完成过程和结果，防止随手误点。",
+            ),
+            "locked" => (
+                true,
+                "⚠ 该阶段尚未解锁：请先按顺序完成前置阶段至少 2 项任务后再推进。",
+            ),
+            _ => (false, "操作已更新。"),
+        };
+        html.push_str(&format!(
+            r#"<div class="notice-banner{}">{msg}</div>"#,
+            if is_warn { " warn" } else { "" }
+        ));
+    }
+
+    if today_count >= 3 {
+        html.push_str(&format!(
+            r#"<div class="notice-banner warn">今日已完成 {today_count} 项练习。建议留出真实消化和实践的时间，明天再推进下一项效果更稳。</div>"#
+        ));
+    }
+
+    html.push_str(
+        r#"<section class="growth-guide-card">
+  <h3>怎么用这个成长计划？（3 句话看懂）</h3>
+  <ol>
+    <li><b>怎么分阶段</b>：前 30 天分成 4 个自然周，<b>每周只需专注 3 件具体小事</b>；后 2 个月沉淀为 3 个阶段成果，合起来就是一套完整的 90 天成长路线。</li>
+    <li><b>怎么防随便乱点</b>：默认只开放第 1 周，<b>完成当前周至少 2 项后自动解锁下一周</b>；未来阶段可提前预览，但不能跨周乱点。</li>
+    <li><b>怎么算真正打卡</b>：在现实中做完一次后，点「去打卡 · 填完成记录」，写下<b>至少 8 个字的具体过程和感受</b>才能提交；系统会记录完成日期与文字凭证，并可自动同步进右侧观察日记。</li>
+  </ol>
+</section>"#,
+    );
+
     if !is_pro {
         html.push_str(&pro_lock_card(FeatureGate::GrowthJournal, "/journal"));
     }
 
-    html.push_str(r#"<div class="report-grid"><article class="card"><h2>30 天微实验与 90 天里程碑</h2><div class="checkin-list">"#);
-    for task in tasks {
-        let checked = done_set.contains(task.task_id);
+    html.push_str(
+        r#"<div class="report-grid"><article class="card"><h2>分阶段行动清单（按周解锁）</h2>"#,
+    );
+    if let Some(p) = plan {
+        let day = plan_day_number(p.started_at, now_ts);
+        let start_date = format_cn_date(p.started_at);
         html.push_str(&format!(
-            r#"<div class="checkin-item{}">
-  <span class="tier-pill {}">{}</span>
-  <div><b>{}</b><small>{} · {}</small></div>
-  <form method="post" action="/journal/checkin" style="margin:0">
-    <input type="hidden" name="kind" value="{active_kind}">
-    <input type="hidden" name="task_id" value="{}">
-    <input type="hidden" name="completed" value="{}">
-    <button class="{}" type="submit">{}</button>
-  </form>
-</div>"#,
-            if checked { " done" } else { "" },
-            if task.horizon == "90天" {
-                "tier-translate"
-            } else {
-                "tier-smooth"
-            },
-            task.horizon,
-            escape_html(task.title),
-            escape_html(task.phase_label),
-            escape_html(task.detail),
-            task.task_id,
-            if checked { "0" } else { "1" },
-            if checked { "" } else { "primary" },
-            if checked { "✓ 已完成" } else { "打卡" }
+            r#"<div class="plan-status-bar">
+  <div><b>进行中 · 第 {day} 天（已完成 {done_count}/15）</b><div style="font-size:12.5px;color:var(--muted);margin-top:3px">开始日期：{start_date} · 今日已打卡 {today_count} 项</div></div>
+  <details class="checkin-drawer" style="margin:0"><summary class="undo-trigger">重新开始本计划</summary>
+    <form method="post" action="/journal/reset"><input type="hidden" name="kind" value="{active_kind}"><button type="submit">确认清空当前进度并从第 1 天重来</button></form>
+  </details>
+</div>"#
+        ));
+    } else {
+        html.push_str(&format!(
+            r#"<div class="plan-status-bar">
+  <div><b>尚未启动 {active_kind} 成长计划</b><div style="font-size:12.5px;color:var(--muted);margin-top:3px">点击立即开始记录第 1 天，或直接在第 1 周完成首项打卡自动启动</div></div>
+  <form method="post" action="/journal/start" style="margin:0"><input type="hidden" name="kind" value="{active_kind}"><button class="primary" type="submit">开始第 1 天</button></form>
+</div>"#
         ));
     }
-    html.push_str("</div></article>");
+
+    for group in &GROWTH_STAGE_GROUPS {
+        let slice = &tasks[group.range_start..group.range_end];
+        let stage_done = slice
+            .iter()
+            .filter(|t| done_set.contains(t.task_id))
+            .count();
+        let stage_lock = growth_stage_lock_reason(active_kind, group.index, &done_set);
+        let badge = if stage_done == slice.len() {
+            format!(
+                r#"<span class="tier-pill tier-high">✓ 已完成 {stage_done}/{}</span>"#,
+                slice.len()
+            )
+        } else if stage_lock.is_some() {
+            r#"<span class="tier-pill tier-rules">🔒 待解锁</span>"#.to_string()
+        } else {
+            format!(
+                r#"<span class="tier-pill tier-smooth">进行中 {stage_done}/{}</span>"#,
+                slice.len()
+            )
+        };
+        html.push_str(&format!(
+            r#"<section class="stage-card{}">
+  <div class="stage-head">
+    <div><h3>{}</h3><small style="color:var(--muted)">{}</small></div>
+    {badge}
+  </div>
+  <p style="margin:8px 0 4px;font-size:13px;color:var(--muted)">{}</p>"#,
+            if stage_lock.is_some() { " locked" } else { "" },
+            group.title,
+            group.window_label,
+            group.goal_hint
+        ));
+        for task in slice {
+            let record = checkin_map.get(task.task_id).copied();
+            let task_lock = growth_task_lock_reason(active_kind, task.task_id, &done_set);
+            if let Some(rec) = record {
+                let done_date = format_cn_date(rec.completed_at);
+                let feeling_lbl = checkin_feeling_label(&rec.feeling);
+                let proof_text = if rec.proof_note.is_empty() {
+                    "（历史已完成记录）".to_string()
+                } else {
+                    escape_html(&rec.proof_note)
+                };
+                html.push_str(&format!(
+                    r#"<div class="stage-task done">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <h4>✓ {}</h4>
+    <div style="display:flex;gap:6px"><span class="tier-pill tier-high">{done_date} 完成</span><span class="tier-pill tier-smooth">{feeling_lbl}</span></div>
+  </div>
+  <div class="task-proof-quote"><b>完成凭证：</b>{proof_text}</div>
+  <details class="checkin-drawer"><summary class="undo-trigger">误操作？撤回这条打卡</summary>
+    <form method="post" action="/journal/checkin">
+      <input type="hidden" name="kind" value="{active_kind}">
+      <input type="hidden" name="task_id" value="{}">
+      <input type="hidden" name="completed" value="0">
+      <button type="submit">确认撤回本次打卡</button>
+    </form>
+  </details>
+</div>"#,
+                    escape_html(task.title),
+                    task.task_id
+                ));
+            } else if let Some(reason) = task_lock {
+                html.push_str(&format!(
+                    r#"<div class="stage-task locked">
+  <h4>{}</h4>
+  <p><b>具体做法：</b>{}</p>
+  <div class="task-lock-note">🔒 {reason}</div>
+</div>"#,
+                    escape_html(task.title),
+                    escape_html(task.detail)
+                ));
+            } else {
+                html.push_str(&format!(
+                    r#"<div class="stage-task">
+  <h4>{}</h4>
+  <p><b>具体做法：</b>{}</p>
+  <p><b>验收标准：</b>真实实践一次后，展开下方写下至少 {MIN_CHECKIN_PROOF_CHARS} 字的具体场景与结果即可通过打卡。</p>
+  <details class="checkin-drawer">
+    <summary>去打卡 · 填完成记录</summary>
+    <form class="form-grid" method="post" action="/journal/checkin">
+      <input type="hidden" name="kind" value="{active_kind}">
+      <input type="hidden" name="task_id" value="{}">
+      <input type="hidden" name="completed" value="1">
+      <div class="form-field">
+        <label>你具体做了什么、发生了什么？（至少 {MIN_CHECKIN_PROOF_CHARS} 个字）</label>
+        <textarea name="proof_note" minlength="{MIN_CHECKIN_PROOF_CHARS}" maxlength="400" required placeholder="例如：今天把拖了一周的方案写了第一版发给同事看，收到了 2 条很具体的改进意见…"></textarea>
+      </div>
+      <div class="form-field">
+        <label>做完后的真实体感</label>
+        <select name="feeling">
+          <option value="great">很有收获</option>
+          <option value="stretched">有点别扭但做到了</option>
+          <option value="retry">完成了一次，还想再练</option>
+        </select>
+      </div>
+      <label class="check-inline"><input type="checkbox" name="sync_note" value="1" checked> 同时记入右侧「观察日记」留档</label>
+      <button class="primary" type="submit">提交完成记录并打卡</button>
+    </form>
+  </details>
+</div>"#,
+                    escape_html(task.title),
+                    escape_html(task.detail),
+                    task.task_id
+                ));
+            }
+        }
+        html.push_str("</section>");
+    }
+    html.push_str("</article>");
 
     // Observation Notes
     html.push_str(r#"<article class="card"><h2>能量与行为观察日记</h2>
@@ -2600,9 +2756,9 @@ pub fn render_services_page(
   <div>
     <p class="eyebrow">PERSONAL DEVELOPMENT STUDIO</p>
     <h1>把人格洞察变成真实世界里的行动杠杆</h1>
-    <p>围绕当前档案（{my_kind}）一站直达 84+ 细分职业库、30/90 天成长打卡日记、亲友关系簿、团队动力学分析与六大定制专栏。</p>
+    <p>围绕当前档案（{my_kind}）一站直达 84+ 细分职业库、90 天分阶段成长计划、亲友关系簿、团队动力学分析与六大定制专栏。</p>
     <div class="hero-actions">
-      <a class="primary" href="/journal?kind={my_kind}">打开 30/90 天打卡日记</a>
+      <a class="primary" href="/journal?kind={my_kind}">打开 90 天分阶段成长计划</a>
       <a href="/careers?kind={my_kind}">浏览 {my_kind} 适配职业</a>
       <a href="/pro">查看 Pro 权益</a>
     </div>

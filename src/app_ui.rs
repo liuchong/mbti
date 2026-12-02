@@ -7,10 +7,12 @@ use crate::assessment::{
 };
 use crate::content::{
     all_careers, analyze_pair, analyze_team, career_fit_for_type, career_profile_for,
-    category_label, compare_types, energy_level_label, filter_careers, growth_tasks_for,
-    profile_for, ranked_compatibility_groups, recommended_careers_for, relation_role_label,
-    role_class, topic_content, topic_label, valid_kind, CareerEntry, TopicDomain,
-    CAREER_CATEGORIES, CONFUSING_PRESETS, PERSONALITY_KINDS,
+    category_label, checkin_feeling_label, compare_types, energy_level_label, filter_careers,
+    format_cn_date, growth_stage_lock_reason, growth_task_lock_reason, growth_tasks_for,
+    plan_day_number, profile_for, ranked_compatibility_groups, recommended_careers_for,
+    relation_role_label, role_class, topic_content, topic_label, valid_kind, CareerEntry,
+    TopicDomain, CAREER_CATEGORIES, CONFUSING_PRESETS, GROWTH_STAGE_GROUPS,
+    MIN_CHECKIN_PROOF_CHARS, PERSONALITY_KINDS,
 };
 use crate::entitlement::{
     commercial_plans, EntitlementSnapshot, FeatureGate, PlanTier, FREE_CIRCLE_LIMIT,
@@ -1409,6 +1411,7 @@ pub fn render_journal_page(
     entitlement: &EntitlementSnapshot,
     kind_override: Option<&str>,
     category_filter: Option<&str>,
+    notice: Option<&str>,
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
     let active_kind = kind_override
@@ -1420,25 +1423,100 @@ pub fn render_journal_page(
         })
         .unwrap_or("INTP");
     let tasks = growth_tasks_for(active_kind);
-    let done_set: HashSet<String> = snapshot
+    let checkin_map: HashMap<&str, &crate::account_store::GrowthCheckin> = snapshot
         .map(|s| {
             s.growth_checkins
                 .iter()
                 .filter(|c| c.kind == active_kind && c.completed)
-                .map(|c| c.task_id.clone())
+                .map(|c| (c.task_id.as_str(), c))
                 .collect()
         })
         .unwrap_or_default();
+    let done_set: HashSet<String> = checkin_map.keys().map(|k| (*k).to_string()).collect();
     let done_count = tasks
         .iter()
         .filter(|t| done_set.contains(t.task_id))
         .count();
 
+    let now_ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default();
+    let today_str = format_cn_date(now_ts);
+    let today_count = checkin_map
+        .values()
+        .filter(|c| format_cn_date(c.completed_at) == today_str)
+        .count();
+    let plan = snapshot.and_then(|s| s.growth_plans.iter().find(|p| p.kind == active_kind));
+
     let mut tasks_body = app_heading(
-        "30 / 90 DAY PLAN",
-        &format!("{active_kind} 成长打卡（{done_count}/{}）", tasks.len()),
-        "按人格定制的 12 项 30 天微实验与 3 项 90 天目标。",
+        "90-DAY GROWTH PLAN",
+        &format!(
+            "{active_kind} 90 天成长计划（{done_count}/{}）",
+            tasks.len()
+        ),
+        "不是随便打勾的列表：按周解锁、每次打卡需写下至少 8 字真实完成记录。",
     );
+
+    if let Some(code) = notice {
+        let (is_warn, msg) = match code {
+            "checked" => (false, "✓ 已保存本次打卡与完成凭证！继续保持真实实践。"),
+            "unchecked" => (false, "已撤回该项打卡记录。"),
+            "started" => (false, "✓ 已启动本计划，从第 1 天第 1 周开始！"),
+            "reset" => (false, "已清空本类型打卡记录，重新从第 1 天开始。"),
+            "need_proof" => (
+                true,
+                "⚠ 打卡未通过：请写下至少 8 个字的具体完成过程和结果，防止随手误点。",
+            ),
+            "locked" => (
+                true,
+                "⚠ 该阶段尚未解锁：请先按顺序完成前置阶段至少 2 项任务后再推进。",
+            ),
+            _ => (false, "操作已更新。"),
+        };
+        tasks_body.push_str(&format!(
+            r#"<div class="native-notice{}">{msg}</div>"#,
+            if is_warn { " warn" } else { "" }
+        ));
+    }
+
+    if today_count >= 3 {
+        tasks_body.push_str(&format!(
+            r#"<div class="native-notice warn">今日已完成 {today_count} 项练习。建议留出真实消化和实践的时间，明天再推进下一项效果更稳。</div>"#
+        ));
+    }
+
+    tasks_body.push_str(
+        r#"<div class="native-guide-box">
+  <b>怎么用这个成长计划？（3 句话看懂）</b>
+  <ol>
+    <li><b>怎么分阶段</b>：前 30 天拆成 4 周，<b>每周只需专注 3 件小事</b>；后 2 个月沉淀成 3 个阶段成果，合起来就是一套完整的 90 天成长路线。</li>
+    <li><b>怎么防随便乱点</b>：默认只开放第 1 周，<b>完成本周至少 2 项才自动解锁下一周</b>，未解锁的未来阶段可预览但不能跨周乱点。</li>
+    <li><b>怎么算打卡完成</b>：现实中做完一次后，点「填完成记录」写下<b>至少 8 个字的具体做法和感受</b>才能提交，系统会记住完成日期与文字凭证，并可自动同步进观察日记。</li>
+  </ol>
+</div>"#,
+    );
+
+    if let Some(p) = plan {
+        let day = plan_day_number(p.started_at, now_ts);
+        let start_date = format_cn_date(p.started_at);
+        tasks_body.push_str(&format!(
+            r#"<div class="native-plan-bar">
+  <div><strong>进行中 · 第 {day} 天（总进度 {done_count}/15）</strong><small>开始日期：{start_date} · 今日已打卡 {today_count} 项</small></div>
+  <details class="native-checkin-details" style="margin:0"><summary class="undo">重开计划</summary>
+    <form method="post" action="/journal/reset"><input type="hidden" name="kind" value="{active_kind}"><button class="native-secondary" type="submit">确认清空并从第 1 天重来</button></form>
+  </details>
+</div>"#
+        ));
+    } else {
+        tasks_body.push_str(&format!(
+            r#"<div class="native-plan-bar">
+  <div><strong>尚未启动 {active_kind} 成长计划</strong><small>点击开始记录第 1 天，或直接在第 1 周完成首项打卡自动开始</small></div>
+  <form method="post" action="/journal/start" style="margin:0"><input type="hidden" name="kind" value="{active_kind}"><button class="native-primary" style="margin:0" type="submit">开始第 1 天</button></form>
+</div>"#
+        ));
+    }
+
     tasks_body.push_str(r#"<form class="native-filter-form" method="get" action="/journal"><div class="native-filter-row"><select name="kind">"#);
     for k in PERSONALITY_KINDS {
         let sel = if k == active_kind { " selected" } else { "" };
@@ -1448,32 +1526,113 @@ pub fn render_journal_page(
         ));
     }
     tasks_body.push_str(
-        r#"</select><button class="native-secondary" type="submit">切换清单</button></div></form>"#,
+        r#"</select><button class="native-secondary" type="submit">切换人格清单</button></div></form>"#,
     );
     if !is_pro {
         tasks_body.push_str(&native_pro_lock(FeatureGate::GrowthJournal, "/journal"));
     }
-    for task in tasks {
-        let checked = done_set.contains(task.task_id);
+
+    for group in &GROWTH_STAGE_GROUPS {
+        let slice = &tasks[group.range_start..group.range_end];
+        let stage_done = slice
+            .iter()
+            .filter(|t| done_set.contains(t.task_id))
+            .count();
+        let stage_lock = growth_stage_lock_reason(active_kind, group.index, &done_set);
+        let stage_badge = if stage_done == slice.len() {
+            format!(
+                r#"<span class="native-badge tier-high">✓ 已完成 {stage_done}/{}</span>"#,
+                slice.len()
+            )
+        } else if stage_lock.is_some() {
+            r#"<span class="native-badge tier-rules">🔒 待解锁</span>"#.to_string()
+        } else {
+            format!(
+                r#"<span class="native-badge tier-smooth">进行中 {stage_done}/{}</span>"#,
+                slice.len()
+            )
+        };
         tasks_body.push_str(&format!(
-            r#"<div class="native-checkin-card{}">
-  <div><b>{} · {}</b><small>{} · {}</small></div>
-  <form method="post" action="/journal/checkin" style="margin:0">
-    <input type="hidden" name="kind" value="{active_kind}">
-    <input type="hidden" name="task_id" value="{}">
-    <input type="hidden" name="completed" value="{}">
-    <button type="submit">{}</button>
-  </form>
-</div>"#,
-            if checked { " done" } else { "" },
-            task.horizon,
-            escape_html(task.title),
-            escape_html(task.phase_label),
-            escape_html(task.detail),
-            task.task_id,
-            if checked { "0" } else { "1" },
-            if checked { "✓" } else { "打卡" }
+            r#"<section class="native-stage-block{}">
+  <div class="native-stage-head">
+    <div><b>{}</b><small>{}</small></div>
+    {stage_badge}
+  </div>
+  <p class="native-stage-hint">{}</p>"#,
+            if stage_lock.is_some() { " locked" } else { "" },
+            group.title,
+            group.window_label,
+            group.goal_hint
         ));
+
+        for task in slice {
+            let record = checkin_map.get(task.task_id).copied();
+            let task_lock = growth_task_lock_reason(active_kind, task.task_id, &done_set);
+            if let Some(rec) = record {
+                let done_date = format_cn_date(rec.completed_at);
+                let feeling_lbl = checkin_feeling_label(&rec.feeling);
+                let proof_text = if rec.proof_note.is_empty() {
+                    "（历史已完成记录）".to_string()
+                } else {
+                    escape_html(&rec.proof_note)
+                };
+                tasks_body.push_str(&format!(
+                    r#"<div class="native-task-box done">
+  <h3>✓ {}</h3>
+  <p><span class="native-badge tier-high">{done_date} 完成</span> <span class="native-badge">{feeling_lbl}</span></p>
+  <div class="native-task-proof"><b>我的完成记录：</b>{proof_text}</div>
+  <details class="native-checkin-details"><summary class="undo">误操作？撤回这条打卡</summary>
+    <form method="post" action="/journal/checkin">
+      <input type="hidden" name="kind" value="{active_kind}">
+      <input type="hidden" name="task_id" value="{}">
+      <input type="hidden" name="completed" value="0">
+      <button class="native-secondary" type="submit">确认撤回本次打卡</button>
+    </form>
+  </details>
+</div>"#,
+                    escape_html(task.title),
+                    task.task_id
+                ));
+            } else if let Some(reason) = task_lock {
+                tasks_body.push_str(&format!(
+                    r#"<div class="native-task-box locked">
+  <h3>{}</h3>
+  <p><b>具体做法：</b>{}</p>
+  <div class="native-task-lock">🔒 {reason}</div>
+</div>"#,
+                    escape_html(task.title),
+                    escape_html(task.detail)
+                ));
+            } else {
+                tasks_body.push_str(&format!(
+                    r#"<div class="native-task-box">
+  <h3>{}</h3>
+  <p><b>具体做法：</b>{}</p>
+  <p><b>验收标准：</b>真实完成一次后，在下方写下至少 {MIN_CHECKIN_PROOF_CHARS} 字的具体场景与结果即可通过打卡。</p>
+  <details class="native-checkin-details">
+    <summary>去打卡 · 填完成记录</summary>
+    <form method="post" action="/journal/checkin">
+      <input type="hidden" name="kind" value="{active_kind}">
+      <input type="hidden" name="task_id" value="{}">
+      <input type="hidden" name="completed" value="1">
+      <textarea name="proof_note" minlength="{MIN_CHECKIN_PROOF_CHARS}" maxlength="400" required placeholder="写下你具体做了什么、对方反应或你的收获（至少 {MIN_CHECKIN_PROOF_CHARS} 个字）…"></textarea>
+      <select name="feeling">
+        <option value="great">体感：很有收获</option>
+        <option value="stretched">体感：有点别扭但做到了</option>
+        <option value="retry">体感：完成了一次，还想再练</option>
+      </select>
+      <label class="native-check-inline"><input type="checkbox" name="sync_note" value="1" checked> 同时写入「观察日记」留档</label>
+      <button class="native-primary" style="margin:0" type="submit">提交完成记录并打卡</button>
+    </form>
+  </details>
+</div>"#,
+                    escape_html(task.title),
+                    escape_html(task.detail),
+                    task.task_id
+                ));
+            }
+        }
+        tasks_body.push_str("</section>");
     }
 
     let mut notes_body = app_heading(
@@ -1520,10 +1679,10 @@ pub fn render_journal_page(
     notes_body.push_str("</div>");
 
     render_page(
-        "成长打卡",
+        "成长计划",
         "services",
-        Some(r#"<div class="native-history-bar"><a href="/services">‹ 成长</a><span>30/90 天微实验与日记</span></div>"#.to_string()),
-        vec![AppPane::new("打卡清单", tasks_body), AppPane::new("观察日记", notes_body)],
+        Some(r#"<div class="native-history-bar"><a href="/services">‹ 成长</a><span>90 天分阶段成长计划</span></div>"#.to_string()),
+        vec![AppPane::new("成长计划", tasks_body), AppPane::new("观察日记", notes_body)],
     )
 }
 
@@ -1539,7 +1698,7 @@ pub fn render_services_page(
         .unwrap_or("INTP");
     let studio = format!(
         "{}<div class=\"native-action-list\">
-  <a href=\"/journal?kind={my_kind}\"><b>30 / 90 天成长打卡与日记</b><span>勾选 {my_kind} 专属 15 项微实验并记录能量日记</span></a>
+  <a href=\"/journal?kind={my_kind}\"><b>90 天分阶段成长计划与日记</b><span>按周解锁 {my_kind} 专属 15 项练习，附完成凭证与能量日记</span></a>
   <a href=\"/careers?kind={my_kind}\"><b>84+ 细分职业探索库</b><span>查看与 {my_kind} 匹配的岗位与避坑预警</span></a>
   <a href=\"/pro\"><b>MBTI Pro 专业版权益（{}）</b><span>查看方案或一键切换 Free / Pro 预览视角</span></a>
   <a href=\"/privacy\"><b>隐私政策与科学边界</b><span>离线数据主权、心理测量说明与开源字体许可</span></a>
@@ -2046,11 +2205,11 @@ pub fn render_report_page(
     // Pane 9: Growth & 6 Topics
     let mut growth_pane = app_heading(
         "GROWTH & TOPICS",
-        "六大专栏与 30/90 天成长",
-        "全部逐型深度定制，联动本地打卡台。",
+        "六大专栏与 90 天成长计划",
+        "按周解锁、记录真实完成凭证，联动本地观察日记。",
     );
     growth_pane.push_str(&format!(
-        r#"<a class="native-primary" style="margin:0 0 12px" href="/journal?kind={}">开启 {} 30/90 天成长打卡 →</a><div class="native-action-list">"#,
+        r#"<a class="native-primary" style="margin:0 0 12px" href="/journal?kind={}">进入 {} 90 天分阶段成长计划 →</a><div class="native-action-list">"#,
         result.kind, result.kind
     ));
     for d in TopicDomain::ALL {

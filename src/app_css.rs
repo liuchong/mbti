@@ -454,5 +454,63 @@ body.native-assessment { grid-template-rows:58px 4px minmax(0,1fr); background:#
   margin: 8px 0; padding: 10px 12px; border-left: 3px solid var(--teal);
   background: #edf7f4; color: #204640; font-size: 11px; line-height: 1.55;
 }
+.native-guide-box {
+  margin: 10px 0 12px; padding: 12px; border-radius: 10px;
+  border: 1px solid #cce0db; background: #f2f9f7;
+}
+.native-guide-box b { display: block; font-size: 12px; color: var(--teal-dark); margin-bottom: 6px; }
+.native-guide-box ol { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: 11px; color: var(--ink); line-height: 1.5; }
+.native-plan-bar {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+  margin: 10px 0; padding: 11px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: #fff;
+}
+.native-plan-bar strong { font-size: 13px; color: var(--teal-dark); display: block; }
+.native-plan-bar small { font-size: 10px; color: var(--muted); display: block; margin-top: 2px; }
+.native-stage-block {
+  margin: 14px 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff;
+}
+.native-stage-block.locked { background: #f6f7f6; opacity: .88; }
+.native-stage-head {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--line);
+}
+.native-stage-head b { font-size: 13px; color: var(--ink); display: block; }
+.native-stage-head small { font-size: 10px; color: var(--muted); display: block; margin-top: 2px; }
+.native-stage-hint { margin: 8px 0 6px; font-size: 10.5px; color: var(--muted); line-height: 1.5; }
+.native-task-box {
+  margin-top: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 9px; background: #fbfcfb;
+}
+.native-task-box.done { background: #edf7f4; border-color: #b7dcd3; }
+.native-task-box.locked { background: #f3f4f4; border-style: dashed; }
+.native-task-box h3 { margin: 0; font-size: 12.5px; color: var(--ink); }
+.native-task-box p { margin: 5px 0 0; font-size: 11px; color: var(--muted); line-height: 1.5; }
+.native-task-proof {
+  margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--teal);
+  border-radius: 6px; background: #fff; font-size: 11px; color: var(--ink); line-height: 1.5;
+}
+.native-task-lock {
+  margin-top: 8px; padding: 6px 9px; border-radius: 7px;
+  background: #eceeed; color: #5c6664; font-size: 10.5px; font-weight: 800;
+}
+.native-checkin-details { margin-top: 8px; }
+.native-checkin-details summary {
+  list-style: none; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  min-height: 36px; padding: 6px 12px; border-radius: 8px;
+  background: var(--teal); color: #fff; font-size: 11px; font-weight: 900;
+}
+.native-checkin-details summary.undo {
+  background: transparent; color: var(--muted); border: 1px solid var(--line); min-height: 30px; font-size: 10px;
+}
+.native-checkin-details form { margin-top: 8px; display: grid; gap: 7px; }
+.native-checkin-details textarea, .native-checkin-details select {
+  width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: #fff; color: var(--ink); font: inherit; font-size: 11.5px;
+}
+.native-checkin-details textarea { min-height: 68px; }
+.native-check-inline {
+  display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted);
+}
+.native-check-inline input { width: auto; min-height: 0; }
 
 "#;

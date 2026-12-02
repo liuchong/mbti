@@ -2151,6 +2151,55 @@ html.native-app.app-navigating main {
 .checkin-item.done { background: #edf7f4; border-color: rgba(47,143,131,.35); }
 .checkin-item b { display: block; font-size: 14px; color: var(--ink); }
 .checkin-item small { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.growth-guide-card {
+  margin: 14px 0 18px; padding: 18px 20px; border-radius: 16px;
+  border: 1px solid rgba(47,143,131,.28); background: #f1f8f6;
+}
+.growth-guide-card h3 { margin: 0 0 8px; color: var(--teal-dark); font-size: 15px; }
+.growth-guide-card ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; font-size: 13.5px; line-height: 1.6; color: var(--ink); }
+.plan-status-bar {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+  margin-bottom: 18px; padding: 16px 18px; border-radius: 14px;
+  border: 1px solid var(--soft-line); background: #fff;
+}
+.stage-card {
+  margin-bottom: 16px; padding: 18px; border-radius: 16px;
+  border: 1px solid var(--soft-line); background: var(--surface);
+}
+.stage-card.locked { background: #f6f7f6; opacity: .9; }
+.stage-head {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--soft-line);
+}
+.stage-head h3 { margin: 0; font-size: 16px; color: var(--ink); }
+.stage-task {
+  margin-top: 12px; padding: 14px 16px; border-radius: 12px;
+  border: 1px solid var(--soft-line); background: #fffdfa;
+}
+.stage-task.done { background: #edf7f4; border-color: rgba(47,143,131,.38); }
+.stage-task.locked { background: #f3f4f4; border-style: dashed; }
+.stage-task h4 { margin: 0; font-size: 14.5px; color: var(--ink); }
+.stage-task p { margin: 6px 0 0; font-size: 13px; color: var(--muted); line-height: 1.6; }
+.task-proof-quote {
+  margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--teal);
+  border-radius: 8px; background: #fff; font-size: 13px; color: var(--ink); line-height: 1.6;
+}
+.task-lock-note {
+  margin-top: 10px; padding: 8px 12px; border-radius: 8px;
+  background: #eaeceb; color: #56615f; font-size: 12.5px; font-weight: 800;
+}
+.checkin-drawer { margin-top: 10px; }
+.checkin-drawer summary {
+  list-style: none; cursor: pointer; display: inline-flex; align-items: center;
+  min-height: 38px; padding: 6px 14px; border-radius: 10px;
+  background: var(--teal); color: #fff; font-size: 13px; font-weight: 850;
+}
+.checkin-drawer summary.undo-trigger {
+  background: transparent; color: var(--muted); border: 1px solid var(--line); min-height: 32px; font-size: 12px;
+}
+.checkin-drawer form { margin-top: 10px; display: grid; gap: 10px; }
+.check-inline { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.check-inline input { width: auto; min-height: 0; }
 
 .pro-lock-box {
   margin: 18px 0; padding: 24px; border-radius: 18px;

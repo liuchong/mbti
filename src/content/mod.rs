@@ -23,8 +23,10 @@ pub use team::{
     analyze_team, AxisDistribution, FunctionCoverage, RoleShare, TeamAnalysis, TeamPairHighlight,
 };
 pub use topics::{
-    bundle_for, growth_tasks_for, topic_content, GrowthTask, TopicDomain, TopicPageContent,
-    TopicSection, TypeTopicBundle,
+    bundle_for, checkin_feeling_label, format_cn_date, growth_stage_lock_reason, growth_task_by_id,
+    growth_task_lock_reason, growth_tasks_for, plan_day_number, topic_content, GrowthStageGroup,
+    GrowthTask, TopicDomain, TopicPageContent, TopicSection, TypeTopicBundle, GROWTH_STAGE_GROUPS,
+    MIN_CHECKIN_PROOF_CHARS,
 };
 pub use types_data::{
     all_profiles, profile_for, CommunicationGuide, FamousFigure, LoopGripGuide, PersonalityProfile,

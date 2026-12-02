@@ -8,8 +8,9 @@ use crate::assessment::{
     DEFAULT_QUESTION_COUNT,
 };
 use crate::content::{
-    career_by_slug, personality_avatar_asset, valid_kind, valid_service_topic, valid_type_topic,
-    MBTI_ICON_SVG, MBTI_LOGO_SVG, PERSONALITY_ATLAS,
+    career_by_slug, growth_task_by_id, growth_task_lock_reason, personality_avatar_asset,
+    valid_kind, valid_service_topic, valid_type_topic, MBTI_ICON_SVG, MBTI_LOGO_SVG,
+    MIN_CHECKIN_PROOF_CHARS, PERSONALITY_ATLAS,
 };
 use crate::entitlement::{
     EntitlementProvider, EntitlementSnapshot, FeatureGate, LocalEntitlementProvider, PlanTier,
@@ -1329,12 +1330,14 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .map(|s| s.to_ascii_uppercase())
                 .filter(|s| valid_kind(s));
             let category_filter = query_params.get("category").map(String::as_str);
+            let notice = query_params.get("notice").map(String::as_str);
             let html = if app_request {
                 app_ui::render_journal_page(
                     snapshot.as_ref(),
                     &entitlement,
                     kind_override.as_deref(),
                     category_filter,
+                    notice,
                 )
             } else {
                 web_ui::render_journal_page(
@@ -1342,9 +1345,60 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     &entitlement,
                     kind_override.as_deref(),
                     category_filter,
+                    notice,
                 )
             };
             respond_html(&mut stream, &html)
+        }
+
+        ("POST", "/journal/start") => {
+            if !is_pro {
+                let html =
+                    render_pro_gate_page(app_request, FeatureGate::GrowthJournal, &entitlement);
+                return respond(
+                    &mut stream,
+                    "402 Payment Required",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                    None,
+                );
+            }
+            let fields = parse_form_fields(body);
+            let kind = fields
+                .get("kind")
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| valid_kind(s))
+                .unwrap_or_else(|| "INTP".to_string());
+            let repo = account_repository();
+            let _ = repo
+                .active_account_id()
+                .and_then(|acc| repo.start_growth_plan(&acc, &kind));
+            respond_redirect(&mut stream, &format!("/journal?kind={kind}&notice=started"))
+        }
+
+        ("POST", "/journal/reset") => {
+            if !is_pro {
+                let html =
+                    render_pro_gate_page(app_request, FeatureGate::GrowthJournal, &entitlement);
+                return respond(
+                    &mut stream,
+                    "402 Payment Required",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                    None,
+                );
+            }
+            let fields = parse_form_fields(body);
+            let kind = fields
+                .get("kind")
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| valid_kind(s))
+                .unwrap_or_else(|| "INTP".to_string());
+            let repo = account_repository();
+            let _ = repo
+                .active_account_id()
+                .and_then(|acc| repo.reset_growth_plan(&acc, &kind));
+            respond_redirect(&mut stream, &format!("/journal?kind={kind}&notice=reset"))
         }
 
         ("POST", "/journal/checkin") => {
@@ -1370,11 +1424,66 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .map(String::as_str)
                 .unwrap_or_default();
             let completed = fields.get("completed").map(String::as_str) == Some("1");
+            let proof_note = fields
+                .get("proof_note")
+                .map(|s| s.trim())
+                .unwrap_or_default();
+            let feeling = fields.get("feeling").map(String::as_str).unwrap_or("great");
+            let sync_note = fields.get("sync_note").map(String::as_str) == Some("1");
+
+            let Some(task) = growth_task_by_id(&kind, task_id) else {
+                return respond_redirect(&mut stream, &format!("/journal?kind={kind}"));
+            };
+
             let repo = account_repository();
-            let _ = repo
-                .active_account_id()
-                .and_then(|acc| repo.toggle_growth_checkin(&acc, &kind, task_id, completed));
-            respond_redirect(&mut stream, &format!("/journal?kind={kind}"))
+            if completed {
+                // Safeguard 1: Sequential stage unlock verification
+                let completed_ids: std::collections::HashSet<String> = account_snapshot()
+                    .map(|snap| {
+                        snap.growth_checkins
+                            .iter()
+                            .filter(|c| c.kind == kind && c.completed)
+                            .map(|c| c.task_id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if growth_task_lock_reason(&kind, task_id, &completed_ids).is_some() {
+                    return respond_redirect(
+                        &mut stream,
+                        &format!("/journal?kind={kind}&notice=locked"),
+                    );
+                }
+                // Safeguard 2: Mandatory real completion reflection (>= 8 chars)
+                if proof_note.chars().count() < MIN_CHECKIN_PROOF_CHARS {
+                    return respond_redirect(
+                        &mut stream,
+                        &format!("/journal?kind={kind}&notice=need_proof"),
+                    );
+                }
+                let _ = repo.active_account_id().and_then(|acc| {
+                    repo.record_growth_checkin(&acc, &kind, task_id, true, proof_note, feeling)?;
+                    if sync_note {
+                        let energy = match feeling {
+                            "great" => "high",
+                            "retry" => "drained",
+                            _ => "steady",
+                        };
+                        let note_title = format!("成长打卡：{}", task.title);
+                        let _ =
+                            repo.add_growth_note(&acc, "growth", energy, &note_title, proof_note);
+                    }
+                    Ok(())
+                });
+                respond_redirect(&mut stream, &format!("/journal?kind={kind}&notice=checked"))
+            } else {
+                let _ = repo.active_account_id().and_then(|acc| {
+                    repo.record_growth_checkin(&acc, &kind, task_id, false, "", "")
+                });
+                respond_redirect(
+                    &mut stream,
+                    &format!("/journal?kind={kind}&notice=unchecked"),
+                )
+            }
         }
 
         ("POST", "/journal/note") => {
