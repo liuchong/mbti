@@ -30,6 +30,20 @@ final class NavigationPolicyTests: XCTestCase {
             NavigationPolicy.sanitizeRestorePath("/report/intp-abc123"),
             "/report/intp-abc123"
         )
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/careers"), "/careers")
+        XCTAssertEqual(
+            NavigationPolicy.sanitizeRestorePath("/careers/systems-architect"),
+            "/careers/systems-architect"
+        )
+        XCTAssertEqual(
+            NavigationPolicy.sanitizeRestorePath("/compare/INTP/INTJ"),
+            "/compare/INTP/INTJ"
+        )
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/circle"), "/circle")
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/team"), "/team")
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/journal"), "/journal")
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/pro"), "/pro")
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/privacy"), "/privacy")
         XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("//host/path"), "/")
         XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/unknown/legacy-page"), "/")
     }

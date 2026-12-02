@@ -20,9 +20,11 @@ internal object NavigationPolicy {
         if (!path.startsWith("/") || path.startsWith("//")) return "/"
         val route = path.substringBefore('?').substringBefore('#').trimEnd('/').ifEmpty { "/" }
         val allowed = route in setOf(
-            "/", "/test", "/history", "/accounts", "/types", "/compatibility", "/services", "/theory"
+            "/", "/test", "/history", "/accounts", "/types", "/compatibility", "/services", "/theory",
+            "/careers", "/compare", "/circle", "/team", "/journal", "/pro", "/privacy"
         ) || route.startsWith("/report/") || route.startsWith("/type/") ||
-            route.startsWith("/compatibility/") || route.startsWith("/services/")
+            route.startsWith("/compatibility/") || route.startsWith("/services/") ||
+            route.startsWith("/careers/") || route.startsWith("/compare/")
         return if (allowed) path else "/"
     }
 }

@@ -1,11 +1,14 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const LOCAL_PROVIDER: &str = "local-sqlite";
+static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalAccount {
     pub id: String,
     pub display_name: String,
@@ -14,7 +17,7 @@ pub struct LocalAccount {
     pub revision: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredAssessment {
     pub report_id: String,
     pub account_id: String,
@@ -27,7 +30,7 @@ pub struct StoredAssessment {
     pub sync_state: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssessmentDraft {
     pub account_id: String,
     pub question_count: usize,
@@ -37,6 +40,71 @@ pub struct AssessmentDraft {
     pub revision: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CircleContact {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub relation_role: String,
+    pub kind: String,
+    pub note: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMember {
+    pub name: String,
+    pub role: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamWorkspace {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub members: Vec<TeamMember>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrowthCheckin {
+    pub account_id: String,
+    pub kind: String,
+    pub task_id: String,
+    pub completed: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrowthNote {
+    pub id: String,
+    pub account_id: String,
+    pub category: String,
+    pub energy_level: String,
+    pub title: String,
+    pub body: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountBackupBundle {
+    pub format: String,
+    pub exported_at: i64,
+    pub active_account_id: String,
+    pub accounts: Vec<LocalAccount>,
+    pub assessments: Vec<StoredAssessment>,
+    pub drafts: Vec<AssessmentDraft>,
+    pub circle_contacts: Vec<CircleContact>,
+    pub teams: Vec<TeamWorkspace>,
+    pub growth_checkins: Vec<GrowthCheckin>,
+    pub growth_notes: Vec<GrowthNote>,
+}
+
 #[derive(Clone, Debug)]
 pub struct AccountSnapshot {
     pub active: LocalAccount,
@@ -44,19 +112,66 @@ pub struct AccountSnapshot {
     pub assessments: Vec<StoredAssessment>,
     pub best: Option<StoredAssessment>,
     pub drafts: Vec<AssessmentDraft>,
+    pub circle_contacts: Vec<CircleContact>,
+    pub teams: Vec<TeamWorkspace>,
+    pub growth_checkins: Vec<GrowthCheckin>,
+    pub growth_notes: Vec<GrowthNote>,
 }
 
-/// Storage contract used by the assessment domain. A future server, WebDAV or
-/// cloud-drive implementation can satisfy the same contract without changing
-/// scoring, reports, or account-facing UI.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackupImportSummary {
+    pub accounts_imported: usize,
+    pub assessments_imported: usize,
+    pub contacts_imported: usize,
+    pub teams_imported: usize,
+    pub checkins_imported: usize,
+    pub notes_imported: usize,
+}
+
+/// Storage contract used by the assessment and personal development domains.
+/// A future remote server, WebDAV, or cloud-drive adapter can satisfy this same
+/// contract without changing scoring, reports, or UI routing.
 pub trait AccountRepository {
     fn snapshot(&self) -> rusqlite::Result<AccountSnapshot>;
     fn create_account(&self, display_name: &str) -> rusqlite::Result<LocalAccount>;
     fn rename_account(&self, account_id: &str, display_name: &str) -> rusqlite::Result<()>;
     fn switch_account(&self, account_id: &str) -> rusqlite::Result<()>;
+    fn delete_account(&self, account_id: &str) -> rusqlite::Result<()>;
     fn record_assessment(&self, assessment: &StoredAssessment) -> rusqlite::Result<()>;
     fn save_draft(&self, draft: &AssessmentDraft) -> rusqlite::Result<()>;
     fn clear_draft(&self, account_id: &str, question_count: usize) -> rusqlite::Result<()>;
+    fn add_circle_contact(
+        &self,
+        account_id: &str,
+        name: &str,
+        relation_role: &str,
+        kind: &str,
+        note: &str,
+    ) -> rusqlite::Result<CircleContact>;
+    fn delete_circle_contact(&self, account_id: &str, contact_id: &str) -> rusqlite::Result<()>;
+    fn save_team_workspace(
+        &self,
+        account_id: &str,
+        name: &str,
+        members: &[TeamMember],
+    ) -> rusqlite::Result<TeamWorkspace>;
+    fn delete_team_workspace(&self, account_id: &str, team_id: &str) -> rusqlite::Result<()>;
+    fn toggle_growth_checkin(
+        &self,
+        account_id: &str,
+        kind: &str,
+        task_id: &str,
+        completed: bool,
+    ) -> rusqlite::Result<()>;
+    fn add_growth_note(
+        &self,
+        account_id: &str,
+        category: &str,
+        energy_level: &str,
+        title: &str,
+        body: &str,
+    ) -> rusqlite::Result<GrowthNote>;
+    fn delete_growth_note(&self, account_id: &str, note_id: &str) -> rusqlite::Result<()>;
 }
 
 #[allow(dead_code)]
@@ -69,7 +184,7 @@ pub struct SyncRecord {
 }
 
 /// Adapter seam for later account servers and user-selected cloud storage.
-/// Implementations exchange versioned domain records, never SQLite files.
+/// Implementations exchange structured domain records rather than raw database files.
 #[allow(dead_code)]
 pub trait SyncProvider: Send + Sync {
     fn provider_id(&self) -> &'static str;
@@ -97,8 +212,7 @@ impl SqliteAccountRepository {
         let mut connection = self.open()?;
         let tx = connection.transaction()?;
         tx.execute_batch(
-            "PRAGMA user_version = 1;
-             CREATE TABLE IF NOT EXISTS local_accounts (
+            "CREATE TABLE IF NOT EXISTS local_accounts (
                id TEXT PRIMARY KEY,
                display_name TEXT NOT NULL,
                created_at INTEGER NOT NULL,
@@ -136,6 +250,56 @@ impl SqliteAccountRepository {
                sync_state TEXT NOT NULL DEFAULT 'pending',
                PRIMARY KEY(account_id, question_count)
              );
+             CREATE TABLE IF NOT EXISTS circle_contacts (
+               id TEXT PRIMARY KEY,
+               account_id TEXT NOT NULL REFERENCES local_accounts(id) ON DELETE CASCADE,
+               name TEXT NOT NULL,
+               relation_role TEXT NOT NULL,
+               kind TEXT NOT NULL,
+               note TEXT NOT NULL DEFAULT '',
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL,
+               revision INTEGER NOT NULL DEFAULT 1,
+               sync_state TEXT NOT NULL DEFAULT 'pending'
+             );
+             CREATE INDEX IF NOT EXISTS circle_contacts_account
+               ON circle_contacts(account_id, updated_at DESC);
+             CREATE TABLE IF NOT EXISTS team_workspaces (
+               id TEXT PRIMARY KEY,
+               account_id TEXT NOT NULL REFERENCES local_accounts(id) ON DELETE CASCADE,
+               name TEXT NOT NULL,
+               members_json TEXT NOT NULL,
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL,
+               revision INTEGER NOT NULL DEFAULT 1,
+               sync_state TEXT NOT NULL DEFAULT 'pending'
+             );
+             CREATE INDEX IF NOT EXISTS team_workspaces_account
+               ON team_workspaces(account_id, updated_at DESC);
+             CREATE TABLE IF NOT EXISTS growth_checkins (
+               account_id TEXT NOT NULL REFERENCES local_accounts(id) ON DELETE CASCADE,
+               kind TEXT NOT NULL,
+               task_id TEXT NOT NULL,
+               completed INTEGER NOT NULL DEFAULT 0,
+               updated_at INTEGER NOT NULL,
+               PRIMARY KEY(account_id, kind, task_id)
+             );
+             CREATE TABLE IF NOT EXISTS growth_notes (
+               id TEXT PRIMARY KEY,
+               account_id TEXT NOT NULL REFERENCES local_accounts(id) ON DELETE CASCADE,
+               category TEXT NOT NULL,
+               energy_level TEXT NOT NULL,
+               title TEXT NOT NULL,
+               body TEXT NOT NULL,
+               created_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS growth_notes_account
+               ON growth_notes(account_id, created_at DESC);
+             CREATE TABLE IF NOT EXISTS entitlement_state (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL,
+               updated_at INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS sync_bindings (
                account_id TEXT NOT NULL REFERENCES local_accounts(id) ON DELETE CASCADE,
                provider TEXT NOT NULL,
@@ -172,6 +336,34 @@ impl SqliteAccountRepository {
         active_account_id(&connection)
     }
 
+    pub fn find_assessment_by_id(
+        &self,
+        report_id: &str,
+    ) -> rusqlite::Result<Option<StoredAssessment>> {
+        let connection = self.open()?;
+        connection
+            .query_row(
+                "SELECT report_id, account_id, kind, confidence, question_count, answers, completed_at, revision, sync_state
+                 FROM assessments WHERE report_id = ?1",
+                params![report_id],
+                |row| {
+                    let raw_answers: String = row.get(5)?;
+                    Ok(StoredAssessment {
+                        report_id: row.get(0)?,
+                        account_id: row.get(1)?,
+                        kind: row.get(2)?,
+                        confidence: row.get::<_, i64>(3)?.clamp(0, 100) as u8,
+                        question_count: row.get::<_, i64>(4)?.max(0) as usize,
+                        answers: decode_answers(&raw_answers),
+                        completed_at: row.get(6)?,
+                        revision: row.get(7)?,
+                        sync_state: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
     pub fn import_legacy_assessment(&self, assessment: &StoredAssessment) -> rusqlite::Result<()> {
         let connection = self.open()?;
         let exists = connection.query_row(
@@ -184,6 +376,345 @@ impl SqliteAccountRepository {
         }
         Ok(())
     }
+
+    pub fn get_entitlement_value(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        let connection = self.open()?;
+        connection
+            .query_row(
+                "SELECT value FROM entitlement_state WHERE key=?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub fn set_entitlement_value(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        let connection = self.open()?;
+        connection.execute(
+            "INSERT INTO entitlement_state(key,value,updated_at) VALUES(?1,?2,?3)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![key, value, unix_time()],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_entitlement_value(&self, key: &str) -> rusqlite::Result<()> {
+        let connection = self.open()?;
+        connection.execute("DELETE FROM entitlement_state WHERE key=?1", params![key])?;
+        Ok(())
+    }
+
+    pub fn export_backup_json(&self) -> Result<String, String> {
+        let connection = self.open().map_err(|e| format!("open db: {e}"))?;
+        let active_id = active_account_id(&connection).map_err(|e| format!("active id: {e}"))?;
+
+        let mut stmt = connection
+            .prepare(
+                "SELECT id, display_name, created_at, updated_at, revision
+                 FROM local_accounts ORDER BY created_at, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let accounts = stmt
+            .query_map([], account_from_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt = connection
+            .prepare(
+                "SELECT report_id, account_id, kind, confidence, question_count, answers,
+                        completed_at, revision, sync_state
+                 FROM assessments ORDER BY completed_at DESC, rowid DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let assessments = stmt
+            .query_map([], assessment_from_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt = connection
+            .prepare(
+                "SELECT account_id, question_count, step, answers, updated_at, revision
+                 FROM assessment_drafts ORDER BY account_id, question_count",
+            )
+            .map_err(|e| e.to_string())?;
+        let drafts = stmt
+            .query_map([], draft_from_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt = connection
+            .prepare(
+                "SELECT id, account_id, name, relation_role, kind, note, created_at, updated_at, revision
+                 FROM circle_contacts ORDER BY updated_at DESC, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let circle_contacts = stmt
+            .query_map([], circle_contact_from_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt = connection
+            .prepare(
+                "SELECT id, account_id, name, members_json, created_at, updated_at, revision
+                 FROM team_workspaces ORDER BY updated_at DESC, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let teams = stmt
+            .query_map([], team_workspace_from_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt = connection
+            .prepare(
+                "SELECT account_id, kind, task_id, completed, updated_at
+                 FROM growth_checkins ORDER BY account_id, kind, task_id",
+            )
+            .map_err(|e| e.to_string())?;
+        let growth_checkins = stmt
+            .query_map([], growth_checkin_from_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt = connection
+            .prepare(
+                "SELECT id, account_id, category, energy_level, title, body, created_at
+                 FROM growth_notes ORDER BY created_at DESC, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let growth_notes = stmt
+            .query_map([], growth_note_from_row)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let bundle = AccountBackupBundle {
+            format: "mbti-local-backup".to_string(),
+            exported_at: unix_time(),
+            active_account_id: active_id,
+            accounts,
+            assessments,
+            drafts,
+            circle_contacts,
+            teams,
+            growth_checkins,
+            growth_notes,
+        };
+        serde_json::to_string_pretty(&bundle).map_err(|e| format!("encode backup: {e}"))
+    }
+
+    pub fn import_backup_json(&self, raw_json: &str) -> Result<BackupImportSummary, String> {
+        if raw_json.trim().is_empty() || raw_json.len() > 4 * 1024 * 1024 {
+            return Err("备份文件内容为空或超出允许体积上限（4MB）。".to_string());
+        }
+        let bundle: AccountBackupBundle = serde_json::from_str(raw_json)
+            .map_err(|error| format!("备份 JSON 格式无效：{error}"))?;
+        if bundle.format != "mbti-local-backup" {
+            return Err("不支持的备份文件格式标记。".to_string());
+        }
+        if bundle.accounts.is_empty() {
+            return Err("备份文件中不包含任何用户档案。".to_string());
+        }
+        for account in &bundle.accounts {
+            if !valid_entity_id(&account.id) {
+                return Err("备份中包含非法的档案标识。".to_string());
+            }
+        }
+        for assessment in &bundle.assessments {
+            if !valid_entity_id(&assessment.report_id)
+                || !valid_entity_id(&assessment.account_id)
+                || !is_valid_kind(&assessment.kind)
+            {
+                return Err("备份中包含非法的测评记录字段。".to_string());
+            }
+        }
+        for contact in &bundle.circle_contacts {
+            if !valid_entity_id(&contact.id)
+                || !valid_entity_id(&contact.account_id)
+                || !is_valid_kind(&contact.kind)
+            {
+                return Err("备份中包含非法的关系簿联系人字段。".to_string());
+            }
+        }
+        for team in &bundle.teams {
+            if !valid_entity_id(&team.id)
+                || !valid_entity_id(&team.account_id)
+                || team.members.len() < 2
+                || team.members.len() > 8
+                || !team.members.iter().all(|m| is_valid_kind(&m.kind))
+            {
+                return Err("备份中包含非法的团队工作区记录。".to_string());
+            }
+        }
+
+        let mut connection = self.open().map_err(|e| format!("open db: {e}"))?;
+        let tx = connection
+            .transaction()
+            .map_err(|e| format!("begin tx: {e}"))?;
+        let mut summary = BackupImportSummary::default();
+
+        for account in &bundle.accounts {
+            let name = normalize_name(&account.display_name);
+            tx.execute(
+                "INSERT INTO local_accounts(id,display_name,created_at,updated_at,revision,provider,sync_state)
+                 VALUES(?1,?2,?3,?4,?5,?6,'local')
+                 ON CONFLICT(id) DO UPDATE SET
+                   display_name=excluded.display_name,
+                   updated_at=MAX(local_accounts.updated_at, excluded.updated_at),
+                   revision=MAX(local_accounts.revision, excluded.revision)",
+                params![
+                    account.id,
+                    name,
+                    account.created_at,
+                    account.updated_at,
+                    account.revision.max(1),
+                    LOCAL_PROVIDER
+                ],
+            )
+            .map_err(|e| format!("import account: {e}"))?;
+            summary.accounts_imported += 1;
+        }
+
+        for assessment in &bundle.assessments {
+            insert_assessment(&tx, assessment).map_err(|e| format!("import assessment: {e}"))?;
+            summary.assessments_imported += 1;
+        }
+
+        for draft in &bundle.drafts {
+            if !valid_entity_id(&draft.account_id) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO assessment_drafts(account_id,question_count,step,answers,updated_at,revision,sync_state)
+                 VALUES(?1,?2,?3,?4,?5,?6,'pending')
+                 ON CONFLICT(account_id,question_count) DO UPDATE SET
+                   step=excluded.step,answers=excluded.answers,updated_at=excluded.updated_at,
+                   revision=MAX(assessment_drafts.revision, excluded.revision)",
+                params![
+                    draft.account_id,
+                    draft.question_count as i64,
+                    draft.step as i64,
+                    encode_answers(&draft.answers),
+                    draft.updated_at,
+                    draft.revision.max(1)
+                ],
+            )
+            .map_err(|e| format!("import draft: {e}"))?;
+        }
+
+        for contact in &bundle.circle_contacts {
+            tx.execute(
+                "INSERT INTO circle_contacts(id,account_id,name,relation_role,kind,note,created_at,updated_at,revision,sync_state)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending')
+                 ON CONFLICT(id) DO UPDATE SET
+                   name=excluded.name,relation_role=excluded.relation_role,kind=excluded.kind,
+                   note=excluded.note,updated_at=excluded.updated_at,revision=excluded.revision",
+                params![
+                    contact.id,
+                    contact.account_id,
+                    normalize_short(&contact.name, 24, "未命名联系人"),
+                    normalize_relation_role(&contact.relation_role),
+                    contact.kind,
+                    normalize_text(&contact.note, 200),
+                    contact.created_at,
+                    contact.updated_at,
+                    contact.revision.max(1),
+                ],
+            )
+            .map_err(|e| format!("import contact: {e}"))?;
+            summary.contacts_imported += 1;
+        }
+
+        for team in &bundle.teams {
+            let members_json =
+                serde_json::to_string(&team.members).map_err(|e| format!("encode members: {e}"))?;
+            tx.execute(
+                "INSERT INTO team_workspaces(id,account_id,name,members_json,created_at,updated_at,revision,sync_state)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,'pending')
+                 ON CONFLICT(id) DO UPDATE SET
+                   name=excluded.name,members_json=excluded.members_json,
+                   updated_at=excluded.updated_at,revision=excluded.revision",
+                params![
+                    team.id,
+                    team.account_id,
+                    normalize_short(&team.name, 32, "未命名团队"),
+                    members_json,
+                    team.created_at,
+                    team.updated_at,
+                    team.revision.max(1),
+                ],
+            )
+            .map_err(|e| format!("import team: {e}"))?;
+            summary.teams_imported += 1;
+        }
+
+        for checkin in &bundle.growth_checkins {
+            if !valid_entity_id(&checkin.account_id) || !is_valid_kind(&checkin.kind) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO growth_checkins(account_id,kind,task_id,completed,updated_at)
+                 VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(account_id,kind,task_id) DO UPDATE SET
+                   completed=excluded.completed,updated_at=excluded.updated_at",
+                params![
+                    checkin.account_id,
+                    checkin.kind,
+                    normalize_short(&checkin.task_id, 40, "task"),
+                    if checkin.completed { 1 } else { 0 },
+                    checkin.updated_at,
+                ],
+            )
+            .map_err(|e| format!("import checkin: {e}"))?;
+            summary.checkins_imported += 1;
+        }
+
+        for note in &bundle.growth_notes {
+            if !valid_entity_id(&note.id) || !valid_entity_id(&note.account_id) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO growth_notes(id,account_id,category,energy_level,title,body,created_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                   category=excluded.category,energy_level=excluded.energy_level,
+                   title=excluded.title,body=excluded.body",
+                params![
+                    note.id,
+                    note.account_id,
+                    normalize_note_category(&note.category),
+                    normalize_energy_level(&note.energy_level),
+                    normalize_short(&note.title, 60, "自我观察"),
+                    normalize_text(&note.body, 1000),
+                    note.created_at,
+                ],
+            )
+            .map_err(|e| format!("import note: {e}"))?;
+            summary.notes_imported += 1;
+        }
+
+        if valid_entity_id(&bundle.active_account_id)
+            && bundle
+                .accounts
+                .iter()
+                .any(|item| item.id == bundle.active_account_id)
+        {
+            tx.execute(
+                "INSERT INTO app_state(key,value) VALUES('active_account_id',?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![bundle.active_account_id],
+            )
+            .map_err(|e| format!("switch active: {e}"))?;
+        }
+
+        tx.commit().map_err(|e| format!("commit backup: {e}"))?;
+        Ok(summary)
+    }
 }
 
 impl AccountRepository for SqliteAccountRepository {
@@ -191,6 +722,7 @@ impl AccountRepository for SqliteAccountRepository {
         let connection = self.open()?;
         let active_id = active_account_id(&connection)?;
         let active = load_account(&connection, &active_id)?;
+
         let mut statement = connection.prepare(
             "SELECT id, display_name, created_at, updated_at, revision
              FROM local_accounts ORDER BY created_at, id",
@@ -198,6 +730,7 @@ impl AccountRepository for SqliteAccountRepository {
         let accounts = statement
             .query_map([], account_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
+
         let mut statement = connection.prepare(
             "SELECT report_id, account_id, kind, confidence, question_count, answers,
                     completed_at, revision, sync_state
@@ -211,6 +744,7 @@ impl AccountRepository for SqliteAccountRepository {
             .iter()
             .cloned()
             .max_by_key(|item| (item.question_count, item.completed_at));
+
         let mut statement = connection.prepare(
             "SELECT account_id,question_count,step,answers,updated_at,revision
              FROM assessment_drafts WHERE account_id=?1 ORDER BY question_count",
@@ -218,12 +752,49 @@ impl AccountRepository for SqliteAccountRepository {
         let drafts = statement
             .query_map(params![active_id], draft_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, account_id, name, relation_role, kind, note, created_at, updated_at, revision
+             FROM circle_contacts WHERE account_id=?1 ORDER BY updated_at DESC, id",
+        )?;
+        let circle_contacts = statement
+            .query_map(params![active_id], circle_contact_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, account_id, name, members_json, created_at, updated_at, revision
+             FROM team_workspaces WHERE account_id=?1 ORDER BY updated_at DESC, id",
+        )?;
+        let teams = statement
+            .query_map(params![active_id], team_workspace_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut statement = connection.prepare(
+            "SELECT account_id, kind, task_id, completed, updated_at
+             FROM growth_checkins WHERE account_id=?1 ORDER BY kind, task_id",
+        )?;
+        let growth_checkins = statement
+            .query_map(params![active_id], growth_checkin_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut statement = connection.prepare(
+            "SELECT id, account_id, category, energy_level, title, body, created_at
+             FROM growth_notes WHERE account_id=?1 ORDER BY created_at DESC, id",
+        )?;
+        let growth_notes = statement
+            .query_map(params![active_id], growth_note_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+
         Ok(AccountSnapshot {
             active,
             accounts,
             assessments,
             best,
             drafts,
+            circle_contacts,
+            teams,
+            growth_checkins,
+            growth_notes,
         })
     }
 
@@ -284,6 +855,42 @@ impl AccountRepository for SqliteAccountRepository {
         Ok(())
     }
 
+    fn delete_account(&self, account_id: &str) -> rusqlite::Result<()> {
+        let mut connection = self.open()?;
+        let tx = connection.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM local_accounts", [], |r| r.get(0))?;
+        if count <= 1 {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "cannot delete last account".to_string(),
+            ));
+        }
+        let deleted = tx.execute(
+            "DELETE FROM local_accounts WHERE id=?1",
+            params![account_id],
+        )?;
+        if deleted == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        let active: String = tx.query_row(
+            "SELECT value FROM app_state WHERE key='active_account_id'",
+            [],
+            |r| r.get(0),
+        )?;
+        if active == account_id {
+            let fallback: String = tx.query_row(
+                "SELECT id FROM local_accounts ORDER BY created_at, id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO app_state(key,value) VALUES('active_account_id',?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![fallback],
+            )?;
+        }
+        tx.commit()
+    }
+
     fn record_assessment(&self, assessment: &StoredAssessment) -> rusqlite::Result<()> {
         let connection = self.open()?;
         insert_assessment(&connection, assessment)
@@ -313,6 +920,184 @@ impl AccountRepository for SqliteAccountRepository {
         connection.execute(
             "DELETE FROM assessment_drafts WHERE account_id=?1 AND question_count=?2",
             params![account_id, question_count as i64],
+        )?;
+        Ok(())
+    }
+
+    fn add_circle_contact(
+        &self,
+        account_id: &str,
+        name: &str,
+        relation_role: &str,
+        kind: &str,
+        note: &str,
+    ) -> rusqlite::Result<CircleContact> {
+        if !is_valid_kind(kind) {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "invalid personality kind".to_string(),
+            ));
+        }
+        let connection = self.open()?;
+        let now = unix_time();
+        let id = new_id("contact");
+        let name = normalize_short(name, 24, "未命名联系人");
+        let relation_role = normalize_relation_role(relation_role).to_string();
+        let note = normalize_text(note, 200);
+        connection.execute(
+            "INSERT INTO circle_contacts(id,account_id,name,relation_role,kind,note,created_at,updated_at,revision,sync_state)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?7,1,'pending')",
+            params![id, account_id, name, relation_role, kind, note, now],
+        )?;
+        connection.execute(
+            "INSERT OR IGNORE INTO sync_outbox(account_id,entity_type,entity_id,revision,operation,created_at)
+             VALUES(?1,'circle_contact',?2,1,'upsert',?3)",
+            params![account_id, id, now],
+        )?;
+        Ok(CircleContact {
+            id,
+            account_id: account_id.to_string(),
+            name,
+            relation_role,
+            kind: kind.to_string(),
+            note,
+            created_at: now,
+            updated_at: now,
+            revision: 1,
+        })
+    }
+
+    fn delete_circle_contact(&self, account_id: &str, contact_id: &str) -> rusqlite::Result<()> {
+        let connection = self.open()?;
+        connection.execute(
+            "DELETE FROM circle_contacts WHERE id=?1 AND account_id=?2",
+            params![contact_id, account_id],
+        )?;
+        Ok(())
+    }
+
+    fn save_team_workspace(
+        &self,
+        account_id: &str,
+        name: &str,
+        members: &[TeamMember],
+    ) -> rusqlite::Result<TeamWorkspace> {
+        if members.len() < 2 || members.len() > 8 || !members.iter().all(|m| is_valid_kind(&m.kind))
+        {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "team must have 2..=8 valid members".to_string(),
+            ));
+        }
+        let normalized_members = members
+            .iter()
+            .enumerate()
+            .map(|(idx, member)| TeamMember {
+                name: normalize_short(&member.name, 24, &format!("成员 {}", idx + 1)),
+                role: normalize_short(&member.role, 24, "成员"),
+                kind: member.kind.clone(),
+            })
+            .collect::<Vec<_>>();
+        let members_json = serde_json::to_string(&normalized_members)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let connection = self.open()?;
+        let now = unix_time();
+        let id = new_id("team");
+        let name = normalize_short(name, 32, "我的协作团队");
+        connection.execute(
+            "INSERT INTO team_workspaces(id,account_id,name,members_json,created_at,updated_at,revision,sync_state)
+             VALUES(?1,?2,?3,?4,?5,?5,1,'pending')",
+            params![id, account_id, name, members_json, now],
+        )?;
+        connection.execute(
+            "INSERT OR IGNORE INTO sync_outbox(account_id,entity_type,entity_id,revision,operation,created_at)
+             VALUES(?1,'team_workspace',?2,1,'upsert',?3)",
+            params![account_id, id, now],
+        )?;
+        Ok(TeamWorkspace {
+            id,
+            account_id: account_id.to_string(),
+            name,
+            members: normalized_members,
+            created_at: now,
+            updated_at: now,
+            revision: 1,
+        })
+    }
+
+    fn delete_team_workspace(&self, account_id: &str, team_id: &str) -> rusqlite::Result<()> {
+        let connection = self.open()?;
+        connection.execute(
+            "DELETE FROM team_workspaces WHERE id=?1 AND account_id=?2",
+            params![team_id, account_id],
+        )?;
+        Ok(())
+    }
+
+    fn toggle_growth_checkin(
+        &self,
+        account_id: &str,
+        kind: &str,
+        task_id: &str,
+        completed: bool,
+    ) -> rusqlite::Result<()> {
+        if !is_valid_kind(kind) {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "invalid personality kind".to_string(),
+            ));
+        }
+        let connection = self.open()?;
+        let now = unix_time();
+        connection.execute(
+            "INSERT INTO growth_checkins(account_id,kind,task_id,completed,updated_at)
+             VALUES(?1,?2,?3,?4,?5)
+             ON CONFLICT(account_id,kind,task_id) DO UPDATE SET
+               completed=excluded.completed,updated_at=excluded.updated_at",
+            params![
+                account_id,
+                kind,
+                normalize_short(task_id, 40, "task"),
+                if completed { 1 } else { 0 },
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn add_growth_note(
+        &self,
+        account_id: &str,
+        category: &str,
+        energy_level: &str,
+        title: &str,
+        body: &str,
+    ) -> rusqlite::Result<GrowthNote> {
+        let connection = self.open()?;
+        let now = unix_time();
+        let id = new_id("note");
+        let category = normalize_note_category(category).to_string();
+        let energy_level = normalize_energy_level(energy_level).to_string();
+        let title = normalize_short(title, 60, "日常观察记录");
+        let body = normalize_text(body, 1000);
+        connection.execute(
+            "INSERT INTO growth_notes(id,account_id,category,energy_level,title,body,created_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![id, account_id, category, energy_level, title, body, now],
+        )?;
+        Ok(GrowthNote {
+            id,
+            account_id: account_id.to_string(),
+            category,
+            energy_level,
+            title,
+            body,
+            created_at: now,
+        })
+    }
+
+    fn delete_growth_note(&self, account_id: &str, note_id: &str) -> rusqlite::Result<()> {
+        let connection = self.open()?;
+        connection.execute(
+            "DELETE FROM growth_notes WHERE id=?1 AND account_id=?2",
+            params![note_id, account_id],
         )?;
         Ok(())
     }
@@ -405,6 +1190,56 @@ fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AssessmentDraft> 
     })
 }
 
+fn circle_contact_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CircleContact> {
+    Ok(CircleContact {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        name: row.get(2)?,
+        relation_role: row.get(3)?,
+        kind: row.get(4)?,
+        note: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+        revision: row.get(8)?,
+    })
+}
+
+fn team_workspace_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TeamWorkspace> {
+    let members_raw: String = row.get(3)?;
+    let members: Vec<TeamMember> = serde_json::from_str(&members_raw).unwrap_or_default();
+    Ok(TeamWorkspace {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        name: row.get(2)?,
+        members,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+        revision: row.get(6)?,
+    })
+}
+
+fn growth_checkin_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrowthCheckin> {
+    Ok(GrowthCheckin {
+        account_id: row.get(0)?,
+        kind: row.get(1)?,
+        task_id: row.get(2)?,
+        completed: row.get::<_, i64>(3)? != 0,
+        updated_at: row.get(4)?,
+    })
+}
+
+fn growth_note_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrowthNote> {
+    Ok(GrowthNote {
+        id: row.get(0)?,
+        account_id: row.get(1)?,
+        category: row.get(2)?,
+        energy_level: row.get(3)?,
+        title: row.get(4)?,
+        body: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
 fn insert_assessment(
     connection: &Connection,
     assessment: &StoredAssessment,
@@ -415,15 +1250,27 @@ fn insert_assessment(
          ON CONFLICT(report_id) DO UPDATE SET account_id=excluded.account_id,kind=excluded.kind,
           confidence=excluded.confidence,question_count=excluded.question_count,answers=excluded.answers,
           updated_at=excluded.updated_at,revision=assessments.revision+1,sync_state='pending'",
-        params![assessment.report_id, assessment.account_id, assessment.kind,
-            assessment.confidence as i64, assessment.question_count as i64,
-            encode_answers(&assessment.answers), assessment.completed_at,
-            assessment.revision, assessment.sync_state],
+        params![
+            assessment.report_id,
+            assessment.account_id,
+            assessment.kind,
+            assessment.confidence as i64,
+            assessment.question_count as i64,
+            encode_answers(&assessment.answers),
+            assessment.completed_at,
+            assessment.revision,
+            assessment.sync_state
+        ],
     )?;
     connection.execute(
         "INSERT OR IGNORE INTO sync_outbox(account_id,entity_type,entity_id,revision,operation,created_at)
          VALUES(?1,'assessment',?2,?3,'upsert',?4)",
-        params![assessment.account_id, assessment.report_id, assessment.revision, unix_time()],
+        params![
+            assessment.account_id,
+            assessment.report_id,
+            assessment.revision,
+            unix_time()
+        ],
     )?;
     Ok(())
 }
@@ -451,16 +1298,106 @@ pub fn decode_answers(value: &str) -> HashMap<String, i32> {
         .collect()
 }
 
+pub fn relation_role_label(role: &str) -> &'static str {
+    match role {
+        "partner" => "伴侣",
+        "friend" => "挚友",
+        "colleague" => "同事",
+        "manager" => "上级",
+        "report" => "下属",
+        "family" => "家人",
+        "study" => "学习搭档",
+        _ => "重要关系",
+    }
+}
+
+pub fn energy_level_label(level: &str) -> &'static str {
+    match level {
+        "high" => "高能充能",
+        "drained" => "明显消耗",
+        _ => "状态平稳",
+    }
+}
+
+fn normalize_relation_role(role: &str) -> &'static str {
+    match role {
+        "partner" => "partner",
+        "friend" => "friend",
+        "colleague" => "colleague",
+        "manager" => "manager",
+        "report" => "report",
+        "family" => "family",
+        "study" => "study",
+        _ => "friend",
+    }
+}
+
+fn normalize_note_category(cat: &str) -> &'static str {
+    match cat {
+        "career" => "career",
+        "learning" => "learning",
+        "love" => "love",
+        "life" => "life",
+        "friendship" => "friendship",
+        _ => "growth",
+    }
+}
+
+fn normalize_energy_level(level: &str) -> &'static str {
+    match level {
+        "high" => "high",
+        "drained" => "drained",
+        _ => "steady",
+    }
+}
+
 fn normalize_name(name: &str) -> String {
-    let value = name.trim().chars().take(24).collect::<String>();
+    normalize_short(name, 24, "未命名档案")
+}
+
+fn normalize_short(input: &str, max_chars: usize, fallback: &str) -> String {
+    let value = input.trim().chars().take(max_chars).collect::<String>();
     if value.is_empty() {
-        "未命名档案".to_string()
+        fallback.to_string()
     } else {
         value
     }
 }
 
-fn unix_time() -> i64 {
+fn normalize_text(input: &str, max_chars: usize) -> String {
+    input.trim().chars().take(max_chars).collect()
+}
+
+fn valid_entity_id(id: &str) -> bool {
+    (4..=96).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn is_valid_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "INTJ"
+            | "INTP"
+            | "ENTJ"
+            | "ENTP"
+            | "INFJ"
+            | "INFP"
+            | "ENFJ"
+            | "ENFP"
+            | "ISTJ"
+            | "ISFJ"
+            | "ESTJ"
+            | "ESFJ"
+            | "ISTP"
+            | "ISFP"
+            | "ESTP"
+            | "ESFP"
+    )
+}
+
+pub fn unix_time() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_secs() as i64)
@@ -472,50 +1409,6 @@ fn new_id(prefix: &str) -> String {
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or_default();
-    format!("{prefix}-{nanos:032x}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn accounts_and_assessments_are_isolated_and_switchable() {
-        let root = std::env::temp_dir().join(new_id("mbti-account-test"));
-        let store = SqliteAccountRepository::new(root.join("profiles.sqlite3"));
-        store.initialize().unwrap();
-        let first = store.snapshot().unwrap().active;
-        let second = store.create_account("家庭成员").unwrap();
-        let assessment = StoredAssessment {
-            report_id: "intp-test-account".into(),
-            account_id: second.id.clone(),
-            kind: "INTP".into(),
-            confidence: 72,
-            question_count: 40,
-            answers: HashMap::from([("q001".into(), -3)]),
-            completed_at: unix_time(),
-            revision: 1,
-            sync_state: "pending".into(),
-        };
-        store.record_assessment(&assessment).unwrap();
-        store
-            .save_draft(&AssessmentDraft {
-                account_id: second.id.clone(),
-                question_count: 80,
-                step: 41,
-                answers: HashMap::from([("q001".into(), -3)]),
-                updated_at: unix_time(),
-                revision: 1,
-            })
-            .unwrap();
-        assert_eq!(store.snapshot().unwrap().drafts[0].step, 41);
-        store.clear_draft(&second.id, 80).unwrap();
-        assert!(store.snapshot().unwrap().drafts.is_empty());
-        assert_eq!(store.snapshot().unwrap().best.unwrap().kind, "INTP");
-        store.switch_account(&first.id).unwrap();
-        assert!(store.snapshot().unwrap().best.is_none());
-        store.rename_account(&first.id, "工作档案").unwrap();
-        assert_eq!(store.snapshot().unwrap().active.display_name, "工作档案");
-        let _ = std::fs::remove_dir_all(root);
-    }
+    let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{nanos:032x}-{seq:04x}")
 }

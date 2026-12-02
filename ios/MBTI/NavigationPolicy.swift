@@ -30,11 +30,14 @@ enum NavigationPolicy {
         }
         let allowed = [
             "/", "/test", "/history", "/accounts", "/types", "/compatibility", "/services", "/theory",
+            "/careers", "/compare", "/circle", "/team", "/journal", "/pro", "/privacy",
         ].contains(route)
             || route.hasPrefix("/report/")
             || route.hasPrefix("/type/")
             || route.hasPrefix("/compatibility/")
             || route.hasPrefix("/services/")
+            || route.hasPrefix("/careers/")
+            || route.hasPrefix("/compare/")
         return allowed ? path : "/"
     }
 }

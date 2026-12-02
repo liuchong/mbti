@@ -22,6 +22,14 @@ class NavigationPolicyTest {
     @Test fun coldStartRestoresOnlyKnownApplicationRoutes() {
         assertEquals("/test?questions=120#q=37", NavigationPolicy.sanitizeRestorePath("/test?questions=120#q=37"))
         assertEquals("/report/intp-abc123", NavigationPolicy.sanitizeRestorePath("/report/intp-abc123"))
+        assertEquals("/careers", NavigationPolicy.sanitizeRestorePath("/careers"))
+        assertEquals("/careers/systems-architect", NavigationPolicy.sanitizeRestorePath("/careers/systems-architect"))
+        assertEquals("/compare/INTP/INTJ", NavigationPolicy.sanitizeRestorePath("/compare/INTP/INTJ"))
+        assertEquals("/circle", NavigationPolicy.sanitizeRestorePath("/circle"))
+        assertEquals("/team", NavigationPolicy.sanitizeRestorePath("/team"))
+        assertEquals("/journal", NavigationPolicy.sanitizeRestorePath("/journal"))
+        assertEquals("/pro", NavigationPolicy.sanitizeRestorePath("/pro"))
+        assertEquals("/privacy", NavigationPolicy.sanitizeRestorePath("/privacy"))
         assertEquals("/", NavigationPolicy.sanitizeRestorePath("//host/path"))
         assertEquals("/", NavigationPolicy.sanitizeRestorePath("/unknown/legacy-page"))
     }

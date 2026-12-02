@@ -1,0 +1,2743 @@
+pub use crate::web_css::CSS;
+
+use crate::account_store::{AccountSnapshot, TeamMember};
+use crate::assessment::{
+    continuous_questions, dimension_interpretation, dimension_title, normalize_question_count,
+    preference_clarity_copy, score, staged_questions_for_count, ResultModel, StagedQuestion,
+    CONTINUOUS_BASE_COUNT, CONTINUOUS_BATCH_SIZE,
+};
+use crate::content::{
+    all_careers, analyze_pair, analyze_team, career_fit_for_type, career_profile_for,
+    category_label, compare_types, energy_level_label, filter_careers, growth_tasks_for,
+    profile_for, ranked_compatibility_groups, recommended_careers_for, relation_role_label,
+    role_class, topic_content, topic_label, valid_kind, CareerEntry, TopicDomain,
+    CAREER_CATEGORIES, CONFUSING_PRESETS, PERSONALITY_KINDS,
+};
+use crate::entitlement::{
+    commercial_plans, EntitlementSnapshot, FeatureGate, PlanTier, FREE_CIRCLE_LIMIT,
+};
+use crate::export::escape_html;
+use crate::ui_charts::{
+    avatar_url, render_cognitive_svg, render_history_trend_svg, render_scale, snapshot_draft_json,
+    snapshot_profile_json,
+};
+use std::collections::{HashMap, HashSet};
+
+fn shell_start(title: &str, entitlement: Option<&EntitlementSnapshot>) -> String {
+    let tier_badge = entitlement
+        .map(|e| {
+            format!(
+                r#"<a href="/pro" class="tier-pill {}">{}</a>"#,
+                if e.tier == PlanTier::Pro {
+                    "tier-pro"
+                } else {
+                    "tier-free"
+                },
+                if e.tier == PlanTier::Pro {
+                    "PRO 专业版"
+                } else {
+                    "免费体验"
+                }
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        r#"<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{}</title><link rel="stylesheet" href="/assets/app.css"></head><body>
+<header class="topbar">
+  <a href="/" class="brand"><img src="/assets/mbti-icon.svg" alt=""><b>MBTI</b></a>
+  <nav>
+    <a href="/types">人格图鉴</a>
+    <a href="/careers">职业库</a>
+    <a href="/compatibility">关系与团队</a>
+    <a href="/services">工具与成长</a>
+    <a href="/accounts">档案</a>
+    {tier_badge}
+    <a class="nav-cta" href="/#length">开始测评</a>
+  </nav>
+</header>"#,
+        escape_html(title)
+    )
+}
+
+fn shell_end() -> &'static str {
+    r#"<footer class="site-footer">
+  <span>MBTI 专业版 · 本地离线 SQLite 存储 · 科学自我探索工具</span>
+  <nav>
+    <a href="/theory">理论与八维</a>
+    <a href="/compare">双型对比</a>
+    <a href="/circle">亲友关系簿</a>
+    <a href="/team">团队分析仪</a>
+    <a href="/journal">成长打卡</a>
+    <a href="/history">测评记录</a>
+    <a href="/pro">Pro 权益</a>
+    <a href="/privacy">隐私与边界</a>
+  </nav>
+</footer></body></html>"#
+}
+
+fn pro_lock_card(gate: FeatureGate, next_path: &str) -> String {
+    format!(
+        r#"<div class="pro-lock-box">
+  <div>
+    <span class="tier-pill tier-free">Pro 专业版解锁模块</span>
+    <h3>{}</h3>
+    <p>{}</p>
+  </div>
+  <div class="hero-actions">
+    <a class="primary" href="/pro">查看 Pro 专业版权益</a>
+    <form method="post" action="/pro/mode" style="margin:0">
+      <input type="hidden" name="tier" value="pro">
+      <input type="hidden" name="next" value="{}">
+      <button type="submit">切换为 Pro 预览视角</button>
+    </form>
+  </div>
+</div>"#,
+        escape_html(gate.title()),
+        escape_html(gate.summary()),
+        escape_html(next_path)
+    )
+}
+
+fn render_length_options(selected: usize, is_pro: bool) -> String {
+    let options = [
+        (40, "核心探索", "约 6 分钟", "基础四维与核心画像", false),
+        (80, "稳定复核", "约 12 分钟", "跨场景验证与 20 子维度", true),
+        (120, "深度辨析", "约 18 分钟", "边界辨析与八维校准", true),
+        (
+            200,
+            "完整校准",
+            "约 30 分钟",
+            "压力反向题与无限持续入口",
+            true,
+        ),
+    ];
+    let mut html = String::from(r#"<div class="length-options">"#);
+    for (count, title, duration, detail, needs_pro) in options {
+        let active = if count == selected { " active" } else { "" };
+        let badge = if needs_pro && !is_pro {
+            "Pro"
+        } else if count == 80 {
+            "推荐"
+        } else {
+            "开放"
+        };
+        html.push_str(&format!(
+            r#"<a class="length-option{active}" href="/test?questions={count}"><i>{badge}</i><span>{count}</span><strong>{title}</strong><b>{duration}</b><small>{detail}</small></a>"#
+        ));
+    }
+    html.push_str("</div>");
+    html
+}
+
+pub fn render_home_page(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let mut html = shell_start(
+        "MBTI | 专业人格探索、职业规划与关系动力学平台",
+        Some(entitlement),
+    );
+    html.push_str(r#"<main class="home-main">"#);
+
+    if let Some(best) = snapshot.and_then(|s| s.best.as_ref()) {
+        let snap = snapshot.unwrap();
+        let profile = profile_for(&best.kind);
+        let result = score(&best.answers);
+        let active_draft = snap
+            .drafts
+            .iter()
+            .filter(|d| d.question_count > best.question_count)
+            .min_by_key(|d| d.question_count);
+
+        html.push_str(&format!(
+            r#"<section class="member-home">
+  <div class="member-identity">
+    <a class="member-avatar-link" href="/report/{report_id}"><img src="{avatar}" alt="{kind} {avatar_name}"></a>
+    <div>
+      <p class="eyebrow">当前档案：{account} · 本地 SQLite 离线持久化</p>
+      <h1>{type_stab} · {name}</h1>
+      <p>{tagline}</p>
+      <div class="member-actions">
+        <a class="primary" href="/report/{report_id}">打开完整深度报告 →</a>
+        <a href="/type/{kind}">进入 {kind} 百科</a>
+        <a href="/careers?kind={kind}">适配职业库</a>
+        <a href="/journal?kind={kind}">30/90 天打卡</a>
+        <a href="/history">测评记录（{hist_count}）</a>
+      </div>
+    </div>
+    <aside>
+      <span>倾向清晰度</span>
+      <b>{conf}%</b>
+      <span>跨场景一致 {stab}%</span>
+      <strong>{q_count} 题</strong>
+      <small>{role}</small>
+    </aside>
+  </div>
+  <div class="tool-shortcuts">
+    <a href="/careers?kind={kind}"><small>CAREERS · 84+</small><b>细分职业探索库</b><span>含避坑岗位、简历 STAR 面试与个人适配解读</span></a>
+    <a href="/circle"><small>CIRCLE</small><b>亲友/同事关系簿</b><span>已保存 {circle_count} 位联系人 · 一键查看双向沟通</span></a>
+    <a href="/team"><small>TEAM · 2-8人</small><b>团队动力学分析</b><span>已存 {team_count} 个工作区 · 定位认知盲区与分工</span></a>
+    <a href="/compare"><small>COMPARE</small><b>双型对比与辨析</b><span>12 组高频易混类型情景对照自检</span></a>
+  </div>
+  <div class="member-upgrade">
+    <div class="section-head">
+      <p class="eyebrow">PROGRESSIVE ASSESSMENT</p>
+      <h2>{upgrade_heading}</h2>
+      <p>升级更长题量会自动复用当前档案已答题目，只需补充新增维度与校准题。</p>
+    </div>
+    <div>"#,
+            report_id = escape_html(&best.report_id),
+            avatar = avatar_url(&best.kind),
+            kind = escape_html(&best.kind),
+            avatar_name = escape_html(profile.avatar_name),
+            account = escape_html(&snap.active.display_name),
+            type_stab = escape_html(&result.type_with_stability()),
+            name = escape_html(profile.name),
+            tagline = escape_html(profile.tagline),
+            hist_count = snap.assessments.len(),
+            conf = best.confidence,
+            stab = result.stability_score,
+            q_count = best.question_count,
+            role = escape_html(profile.role),
+            circle_count = snap.circle_contacts.len(),
+            team_count = snap.teams.len(),
+            upgrade_heading = if best.question_count >= CONTINUOUS_BASE_COUNT {
+                "完整基线已建成 · 持续探索开放"
+            } else if active_draft.is_some() {
+                "继续未完成的升级测评"
+            } else {
+                "无损升级更高精度测评"
+            }
+        ));
+
+        html.push_str(r#"<div class="member-depths">"#);
+        for (count, label) in [
+            (40, "核心探索"),
+            (80, "稳定复核"),
+            (120, "深度辨析"),
+            (200, "完整校准"),
+        ] {
+            if count <= best.question_count {
+                html.push_str(&format!(
+                    r#"<a class="done" href="/report/{}"><b>{count}</b><span>{label}<small>{}</small></span><i>✓ 已完成</i></a>"#,
+                    escape_html(&best.report_id),
+                    if count == best.question_count { "当前基线" } else { "已被更深结果覆盖" }
+                ));
+            } else {
+                let draft_ans = snap
+                    .drafts
+                    .iter()
+                    .find(|d| d.question_count == count)
+                    .map(|d| d.answers.len())
+                    .unwrap_or(0);
+                let remain = count.saturating_sub(best.question_count.max(draft_ans));
+                let tag = if !is_pro {
+                    "Pro 解锁"
+                } else if draft_ans > 0 {
+                    "继续 →"
+                } else {
+                    "升级 →"
+                };
+                html.push_str(&format!(
+                    r#"<a class="next" href="/test?questions={count}&upgrade=1"><b>{count}</b><span>{label}<small>只需补充 {remain} 道新题</small></span><i>{tag}</i></a>"#
+                ));
+            }
+        }
+        html.push_str("</div>");
+
+        if best.question_count >= CONTINUOUS_BASE_COUNT {
+            html.push_str(&format!(
+                r#"<a class="member-continuous" style="margin-top:12px" href="/test?continuous=1"><span>∞</span><div><h3>持续情境探索（每轮 20 题）</h3><b>已累计 {} 道不重复题目 · 完成新情境批次立即精修 20 子维度与八维剖面</b><small>10 万+ 无限不重复题库就绪</small></div><i>继续探索 →</i></a>"#,
+                best.question_count
+            ));
+        }
+        html.push_str("</div></div></section>");
+    } else {
+        html.push_str(r#"<section class="hero compact-hero">
+  <div class="hero-copy">
+    <p class="eyebrow">INDUSTRIAL-GRADE PERSONALITY & DEVELOPMENT PLATFORM</p>
+    <h1>更深地认识自己，更从容地职业决策与相处。</h1>
+    <p>四层递进 200 题 + 无限持续题库、20 项 Step-II 风格行为子维度、荣格八维与阴影/Loop/Grip 动力学、84 个细分职业探索库、96 个逐型定制深度专栏与 256 组全深度关系交流指南——数据 100% 本地离线 SQLite 自主保存。</p>
+    <div class="hero-actions">
+      <a class="primary" href="/test?questions=40">立即免费开始 40 题测评</a>
+      <a href="/types">浏览 16 型百科</a>
+      <a href="/careers">探索 84+ 细分职业</a>
+      <a href="/compatibility">256 组关系指南</a>
+    </div>
+  </div>
+  <aside class="hero-panel methodology-panel">
+    <span>FULL-STACK PRECISION</span>
+    <strong>16 × 16</strong>
+    <p>不仅给你四个字母，更拆解你的 20 项子维度反偏好亮点、八维认知栈、避坑岗位、双向沟通剧本与团队盲区。</p>
+    <div class="chip-grid">
+      <b>20 项行为子维度</b>
+      <b>荣格八维 + 阴影</b>
+      <b>84+ 细分职业库</b>
+      <b>256 组深度关系</b>
+    </div>
+  </aside>
+</section>"#);
+    }
+
+    html.push_str(r#"<section id="length" class="focused-picker">
+  <div class="compact-head">
+    <p class="eyebrow">ASSESSMENT DEPTH</p>
+    <h2>选择适合当下的测评深度</h2>
+    <p>全端统一 SQLite 自动保存草稿与历次记录，从 40 题起随时可无损复用答案升级至 80 / 120 / 200 题。</p>
+  </div>"#);
+    html.push_str(&render_length_options(80, is_pro));
+    html.push_str(r#"<div class="stage-explainer">
+    <article><span>01</span><div><b>40 题 · 核心探索</b><p>四维各 10 题，覆盖全部 20 项子维度，快速锚定自然偏好基线。</p></div></article>
+    <article><span>02</span><div><b>80 题 · 稳定复核</b><p>引入学习、工作、关系、独处多场景交叉检验与跨场景稳态 -A/-T。</p></div></article>
+    <article><span>03</span><div><b>120 题 · 深度辨析</b><p>增加高难相近行为对照，精准定位 50%-58% 边界维度与相似候选型。</p></div></article>
+    <article><span>04</span><div><b>200+ 题 · 完整校准</b><p>叠加压力反向校准题并解锁 10 万+ 无限持续探索，长期动态更新画像。</p></div></article>
+  </div>
+</section>
+<section class="tool-shortcuts">
+  <a href="/careers"><small>84+ OCCUPATIONS</small><b>细分职业探索库</b><span>10 大行业检索、双通道晋升、避坑预警与面试战略</span></a>
+  <a href="/compare"><small>12 PRESETS</small><b>双型对比与易混辨析</b><span>INTP vs INTJ、INFP vs INFJ 等 5 题情景自检</span></a>
+  <a href="/circle"><small>SQLITE CIRCLE</small><b>亲友/同事关系簿</b><span>保存身边人 MBTI，速查协调度与一句话沟通重点</span></a>
+  <a href="/team"><small>2–8 MEMBERS</small><b>团队动力学分析仪</b><span>四维/阵营/八维盲区热力评估与分工会议指南</span></a>
+</section>
+</main>"#);
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_test_page(question_count: usize, snapshot: Option<&AccountSnapshot>) -> String {
+    let count = normalize_question_count(Some(question_count));
+    let questions = staged_questions_for_count(count);
+    render_test_session(count, questions, snapshot, false)
+}
+
+pub fn render_continuous_test_page(snapshot: Option<&AccountSnapshot>) -> Option<String> {
+    let best = snapshot?.best.as_ref()?;
+    if best.question_count < CONTINUOUS_BASE_COUNT {
+        return None;
+    }
+    let start = best.question_count;
+    Some(render_test_session(
+        start + CONTINUOUS_BATCH_SIZE,
+        continuous_questions(start),
+        snapshot,
+        true,
+    ))
+}
+
+fn render_test_session(
+    question_count: usize,
+    questions: Vec<StagedQuestion>,
+    snapshot: Option<&AccountSnapshot>,
+    continuous: bool,
+) -> String {
+    let form_action = if continuous {
+        "/report?continuous=1"
+    } else {
+        "/report"
+    };
+    let hidden_mode = if continuous {
+        r#"<input type="hidden" name="continuous" value="1">"#
+    } else {
+        ""
+    };
+    let mut html = format!(
+        r#"<!doctype html><html lang="zh-CN" class="assessment-mode"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MBTI 测评工作台</title><link rel="stylesheet" href="/assets/app.css"></head><body>
+<main class="assessment-main"><section class="assessment-shell">
+<header class="assessment-header">
+  <a class="assessment-exit" href="/">← <span>返回首页</span></a>
+  <div class="assessment-heading"><span id="stage-kicker">{}</span><b id="stage-name">{}</b></div>
+  <div class="assessment-counter"><b id="current-num">1</b> / {}</div>
+</header>
+<div class="assessment-progress"><span id="progress-bar"></span></div>
+<div class="assessment-memory-note" id="memory-note" hidden></div>
+<form id="web-test-form" class="assessment-form" method="post" action="{form_action}" data-count="{question_count}">{hidden_mode}"#,
+        if continuous {
+            "持续题库"
+        } else {
+            "阶段 1"
+        },
+        if continuous {
+            "持续探索"
+        } else {
+            "核心偏好"
+        },
+        questions.len()
+    );
+
+    for (index, staged) in questions.iter().enumerate() {
+        let q = &staged.question;
+        html.push_str(&format!(
+            r#"<fieldset class="question assessment-question{}" data-index="{index}" data-stage="{}" data-stage-name="{}" data-stage-summary="{}">
+  <legend><span>Q{:02}</span><em>{}</em><b>{}</b></legend>
+  <div class="choice-grid">
+    <div class="answer-poles">
+      <div class="choice-text"><span>A</span><p>{}</p></div>
+      <div class="choice-divider"><span>更像哪边</span></div>
+      <div class="choice-text right-pole"><span>B</span><p>{}</p></div>
+    </div>
+    <div class="scale-wrap">
+      <div class="scale" role="radiogroup">{}</div>
+      <div class="scale-caption"><span>完全像 A</span><span>两者相近</span><span>完全像 B</span></div>
+    </div>
+  </div>
+</fieldset>"#,
+            if index == 0 { " active" } else { "" },
+            staged.stage.slug(),
+            staged.stage.name(),
+            staged.stage.summary(),
+            index + 1,
+            escape_html(&q.scene),
+            escape_html(&q.prompt),
+            escape_html(&q.left_label),
+            escape_html(&q.right_label),
+            render_scale(q)
+        ));
+    }
+
+    html.push_str(&r#"<footer class="assessment-actions">
+  <button id="prev-btn" class="secondary-action" type="button">上一题</button>
+  <p id="status-note">草稿自动存入本机 SQLite，随时可续答</p>
+  <button id="next-btn" class="primary" type="button">下一题</button>
+  <button id="submit-assessment" class="primary" type="submit" hidden>生成深度报告</button>
+</footer></form></section></main>
+<script>
+(() => {
+  const form = document.getElementById('web-test-form');
+  const qs = [...document.querySelectorAll('.assessment-question')];
+  const prev = document.getElementById('prev-btn');
+  const next = document.getElementById('next-btn');
+  const submit = document.getElementById('submit-assessment');
+  const curNum = document.getElementById('current-num');
+  const bar = document.getElementById('progress-bar');
+  const stageName = document.getElementById('stage-name');
+  const stageKicker = document.getElementById('stage-kicker');
+  const statusNote = document.getElementById('status-note');
+  const memNote = document.getElementById('memory-note');
+  const continuous = __CONTINUOUS__;
+  const profile = __PROFILE__;
+  const serverDraft = __DRAFT__;
+  const url = new URL(location.href);
+  const fresh = url.searchParams.get('restart') === '1';
+  if (fresh) { url.searchParams.delete('restart'); history.replaceState(null, '', url.pathname + url.search); }
+  const saved = fresh ? {} : serverDraft;
+  const inherited = (fresh || continuous) ? {} : (profile.answers || {});
+  const restored = {...inherited, ...(saved.answers || {})};
+  Object.entries(restored).forEach(([k, v]) => {
+    const el = form.querySelector(`input[name="${k}"][value="${v}"]`);
+    if (el) el.checked = true;
+  });
+  const answeredSet = new Set(Object.keys(restored).map(k => form.querySelector(`input[name="${k}"]`)?.closest('.assessment-question')?.dataset.index).filter(v => v !== undefined));
+  const reused = qs.filter(q => q.querySelector('input:checked')).length;
+  const upgrade = !continuous && url.searchParams.get('upgrade') === '1' && reused > 0;
+  const firstMissing = qs.findIndex(q => !q.querySelector('input:checked'));
+  let cur = (upgrade && firstMissing >= 0) ? firstMissing : Math.max(0, Math.min(Number(saved.step) || 0, qs.length - 1));
+  if (upgrade && reused < qs.length) {
+    memNote.hidden = false;
+    memNote.textContent = `已自动复用 ${reused} 题 · 本次只需补充 ${qs.length - reused} 道新题`;
+  } else if (continuous) {
+    memNote.hidden = false;
+    memNote.textContent = '持续探索模式 · 完成本轮 20 题立即更新完整画像';
+    submit.textContent = '更新画像';
+  }
+  const collect = () => Object.fromEntries([...form.querySelectorAll('input:checked')].map(i => [i.name, i.value]));
+  const selected = () => Boolean(qs[cur].querySelector('input:checked'));
+  let timer = 0;
+  const persist = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      const payload = new URLSearchParams({question_count: form.dataset.count, step: String(cur)});
+      if (continuous) payload.set('continuous', '1');
+      Object.entries(collect()).forEach(([k, v]) => payload.set(k, v));
+      fetch('/api/draft', {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: payload.toString(), keepalive: true}).catch(() => {});
+    }, 120);
+  };
+  const show = (idx, dir = 0) => {
+    cur = Math.max(0, Math.min(idx, qs.length - 1));
+    qs.forEach((q, i) => {
+      q.classList.toggle('active', i === cur);
+      q.classList.toggle('page-forward', i === cur && dir > 0);
+      q.classList.toggle('page-back', i === cur && dir < 0);
+    });
+    const q = qs[cur];
+    curNum.textContent = cur + 1;
+    const done = qs.filter(item => item.querySelector('input:checked')).length;
+    bar.style.width = `${Math.round(done / qs.length * 100)}%`;
+    stageName.textContent = q.dataset.stageName;
+    const sIdx = [...new Set(qs.map(item => item.dataset.stage))].indexOf(q.dataset.stage) + 1;
+    stageKicker.textContent = continuous ? '持续题库' : `阶段 ${sIdx}`;
+    prev.disabled = cur === 0;
+    next.hidden = cur === qs.length - 1;
+    submit.hidden = cur !== qs.length - 1;
+    next.disabled = !selected();
+    submit.disabled = !selected();
+    statusNote.textContent = selected() ? `已答 ${done}/${qs.length} 题 · 草稿已同步 SQLite` : '请选择最贴合自然状态的选项';
+    persist();
+  };
+  form.addEventListener('change', e => {
+    const q = e.target.closest('.assessment-question');
+    if (!q) return;
+    const idx = q.dataset.index;
+    const was = answeredSet.has(idx);
+    answeredSet.add(idx);
+    const snap = cur;
+    show(cur);
+    if (!was && snap < qs.length - 1) setTimeout(() => { if (cur === snap) show(snap + 1, 1); }, 180);
+  });
+  prev.addEventListener('click', () => show(cur - 1, -1));
+  next.addEventListener('click', () => { if (selected()) show(cur + 1, 1); });
+  form.addEventListener('submit', e => {
+    const miss = qs.findIndex(q => !q.querySelector('input:checked'));
+    if (miss >= 0) { e.preventDefault(); show(miss, miss < cur ? -1 : 1); return; }
+    persist();
+    submit.disabled = true;
+    submit.textContent = '正在生成完整报告…';
+  });
+  show(cur);
+})();
+</script></body></html>"#
+        .replace("__CONTINUOUS__", if continuous { "true" } else { "false" })
+        .replace("__PROFILE__", &snapshot_profile_json(snapshot))
+        .replace("__DRAFT__", &snapshot_draft_json(snapshot, question_count)));
+    html
+}
+
+pub fn render_report_page(
+    answers: &HashMap<String, i32>,
+    result: &ResultModel,
+    report_id: Option<&str>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let profile = result.profile;
+    let career_prof = career_profile_for(&result.kind);
+    let rec_jobs = recommended_careers_for(&result.kind);
+    let ranked_groups = ranked_compatibility_groups(&result.kind);
+
+    let mut html = shell_start(
+        &format!(
+            "{} {} | 深度人格报告",
+            result.type_with_stability(),
+            profile.name
+        ),
+        Some(entitlement),
+    );
+    html.push_str(&format!(
+        r##"<main class="report-main-page"><div class="report-shell">
+<aside class="report-side">
+  <div class="report-lockup">
+    <strong>{}</strong>
+    <span>{} · {}</span>
+    <span>{} 题 · 清晰度 {}%</span>
+  </div>
+  <a href="#overview" class="active">核心画像与四维</a>
+  <a href="#facets">20 项子维度剖面</a>
+  <a href="#cognitive">荣格八维与阴影</a>
+  <a href="#loop-grip">Loop 与 Grip 脱困</a>
+  <a href="#strengths">优势与盲点</a>
+  <a href="#career">职业战略与避坑</a>
+  <a href="#topics">六大生活专栏</a>
+  <a href="#relations">16 型分层关系榜</a>
+  <a href="#famous">名人风格解构</a>
+  <a href="#share-card">名片海报与导出</a>
+</aside>
+<div class="report-content">"##,
+        escape_html(&result.type_with_stability()),
+        escape_html(profile.name),
+        escape_html(profile.avatar_name),
+        result.answered_count,
+        result.confidence
+    ));
+
+    // Hero
+    html.push_str(&format!(
+        r#"<section id="overview" class="report-hero">
+  <div>
+    <p class="eyebrow">{} · {} · 本地 SQLite 永久存档</p>
+    <h1>{} {}</h1>
+    <p class="lead">{}</p>
+    <p>{}</p>
+    <div class="badge-row">
+      <span class="tier-pill tier-pro">跨场景稳态：{}（{}%）</span>
+      <span class="tier-pill tier-smooth">有效作答 {} 题</span>
+    </div>
+  </div>
+  <div class="type-card" style="text-align:center">
+    <img src="{}" alt="{}" style="width:136px;height:136px;border-radius:18px;object-fit:cover">
+    <strong style="font-size:2.2rem">{}%</strong>
+    <small>倾向清晰度</small>
+  </div>
+</section>"#,
+        escape_html(profile.role),
+        escape_html(profile.avatar_name),
+        escape_html(&result.type_with_stability()),
+        escape_html(profile.name),
+        escape_html(profile.tagline),
+        escape_html(profile.core_summary),
+        escape_html(result.stability_label()),
+        result.stability_score,
+        result.answered_count,
+        avatar_url(&result.kind),
+        escape_html(profile.avatar_name),
+        result.confidence
+    ));
+
+    // Export Row
+    html.push_str(r#"<div class="export-row">"#);
+    if let Some(id) = report_id {
+        if is_pro {
+            html.push_str(&format!(
+                r#"<a class="primary" href="/report/{id}/export.pdf">导出 22 章 PDF 报告</a>
+<a href="/report/{id}/export.docx">导出 Word (DOCX)</a>
+<a href="/report/{id}/card.svg?download=1">下载高清 SVG 名片</a>"#
+            ));
+        } else {
+            html.push_str(
+                r#"<a class="primary" href="/pro">升级 Pro 解锁 22 章 PDF / Word / 名片</a>"#,
+            );
+        }
+        html.push_str(&format!(
+            r#"<a href="/journal?kind={}">开启 30/90 天打卡</a><a href="/history">历史演变趋势</a><span class="report-id">ID: {}</span>"#,
+            result.kind,
+            escape_html(id)
+        ));
+    } else if is_pro {
+        let hidden = answers
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    r#"<input type="hidden" name="{}" value="{v}">"#,
+                    escape_html(k)
+                )
+            })
+            .collect::<String>();
+        html.push_str(&format!(
+            r#"<form method="post" action="/export.pdf">{hidden}<button class="primary">导出 PDF</button></form>
+<form method="post" action="/export.docx">{hidden}<button>导出 Word</button></form>"#
+        ));
+    }
+    html.push_str("</div>");
+
+    if answers.len() >= CONTINUOUS_BASE_COUNT {
+        html.push_str(&format!(
+            r#"<div class="notice-banner">你已完成 {} 题完整基线！可随时进入 <a href="/test?continuous=1" style="text-decoration:underline">持续探索（每轮 20 题）</a> 继续打磨子维度与八维剖面。</div>"#,
+            answers.len()
+        ));
+    }
+
+    // Core contrast + 4 Dimensions
+    html.push_str(r#"<div class="report-grid">"#);
+    html.push_str(&format!(
+        r#"<article class="card wide">
+  <h2>四维倾向与内外在反差</h2>
+  <p>{}</p>
+  <div class="deep-grid">
+    <section><h3>内在驱动力</h3><p>{}</p></section>
+    <section><h3>信息获取与决策链</h3><p>{}</p></section>
+    <section><h3>别人眼中的你</h3><p>{}</p></section>
+    <section><h3>真实的你</h3><p>{}</p></section>
+  </div>
+  <div class="bars">"#,
+        escape_html(preference_clarity_copy(result.confidence)),
+        escape_html(profile.inner_motivation),
+        escape_html(profile.decision_mechanism),
+        escape_html(profile.public_vs_private.0),
+        escape_html(profile.public_vs_private.1),
+    ));
+    for dim in result.dimensions {
+        html.push_str(&format!(
+            r#"<div class="bar-block">
+  <div><b>{}</b><span>{} {:.0} / {} {:.0} · 倾向 {} {}%</span></div>
+  <i><u style="width:{}%"></u></i>
+  <p style="margin:6px 0 0;font-size:13px">{}</p>
+</div>"#,
+            dimension_title(dim.left, dim.right),
+            dim.left,
+            dim.left_score,
+            dim.right,
+            dim.right_score,
+            dim.winner,
+            dim.percent,
+            dim.percent,
+            dimension_interpretation(dim.winner)
+        ));
+    }
+    html.push_str("</div>");
+
+    // Borderline & Close Types
+    if !result.close_types.is_empty() {
+        html.push_str(r#"<div class="quote-note"><b>边界维度与相似候选类型辨析：</b>你的部分维度接近中线，具备情境弹性。可一键对照下列最接近类型："#);
+        for cand in &result.close_types {
+            html.push_str(&format!(
+                r#"<div style="margin-top:8px">· <a href="/compare/{}/{}" style="color:var(--teal-dark);font-weight:900;text-decoration:underline">{} vs {}（{}）→</a> {}</div>"#,
+                result.kind,
+                cand.kind,
+                result.kind,
+                cand.kind,
+                cand.flipped_axis,
+                escape_html(&cand.reason)
+            ));
+        }
+        html.push_str("</div>");
+    }
+    html.push_str("</article>");
+
+    // 20 Facets
+    html.push_str(r#"<article id="facets" class="card wide"><h2>20 项 Step-II 风格行为子维度</h2><p>将四个主维度细化为 20 项行为倾向，紫色高亮表示你的「反偏好独特亮点」——解释为何你与刻板印象中的同类人截然不同。</p>"#);
+    if is_pro {
+        html.push_str(r#"<div class="facet-grid">"#);
+        for facet in &result.facets {
+            let cls = if facet.is_out_of_preference {
+                "facet-item out-pref"
+            } else {
+                "facet-item"
+            };
+            let badge = if facet.is_out_of_preference {
+                r#" <span class="tier-pill tier-translate">反偏好亮点</span>"#
+            } else {
+                ""
+            };
+            html.push_str(&format!(
+                r#"<div class="{cls}">
+  <div class="facet-head"><b>{name}{badge}</b><strong>{winner} {pct}%</strong></div>
+  <div class="facet-bar"><span style="width:{pct}%"></span></div>
+  <div class="facet-poles"><span>{left_c} {left_l}</span><span>{right_l} {right_c}</span></div>
+  <p class="facet-note">{note}</p>
+</div>"#,
+                name = escape_html(facet.meta.name),
+                winner = escape_html(facet.winner_label()),
+                pct = facet.percent,
+                left_c = facet.meta.left_char,
+                left_l = escape_html(facet.meta.left_label),
+                right_l = escape_html(facet.meta.right_label),
+                right_c = facet.meta.right_char,
+                note = escape_html(if facet.note.is_empty() {
+                    facet.meta.summary
+                } else {
+                    &facet.note
+                }),
+            ));
+        }
+        html.push_str("</div>");
+    } else {
+        // Free preview of first 4 facets + Pro lock
+        html.push_str(r#"<div class="facet-grid">"#);
+        for facet in result.facets.iter().take(4) {
+            html.push_str(&format!(
+                r#"<div class="facet-item"><div class="facet-head"><b>{}</b><strong>{} {}%</strong></div><div class="facet-bar"><span style="width:{}%"></span></div><div class="facet-poles"><span>{}</span><span>{}</span></div></div>"#,
+                escape_html(facet.meta.name),
+                escape_html(facet.winner_label()),
+                facet.percent,
+                facet.percent,
+                escape_html(facet.meta.left_label),
+                escape_html(facet.meta.right_label),
+            ));
+        }
+        html.push_str("</div>");
+        html.push_str(&pro_lock_card(
+            FeatureGate::FacetsAndCognitive,
+            &report_id
+                .map(|id| format!("/report/{id}#facets"))
+                .unwrap_or_else(|| "/pro".to_string()),
+        ));
+    }
+    html.push_str("</article>");
+
+    // Jungian 8 Functions + Shadow
+    html.push_str(
+        r#"<article id="cognitive" class="card wide"><h2>荣格八维认知功能雷达与阴影栈</h2>"#,
+    );
+    if is_pro {
+        html.push_str(&render_cognitive_svg(&result.cognitive_scores));
+        html.push_str(&format!(
+            r#"<p class="quote-note"><b>阴影功能 5–8 综述：</b>{}</p><div class="cog-grid">"#,
+            escape_html(profile.shadow_summary)
+        ));
+        for cog in &result.cognitive_scores {
+            let cls = if cog.is_conscious {
+                "cog-card"
+            } else {
+                "cog-card shadow"
+            };
+            html.push_str(&format!(
+                r#"<div class="{cls}"><header><strong>{} · {}</strong><span>{} · 活跃度 {}</span></header><p>{}</p></div>"#,
+                escape_html(cog.code),
+                escape_html(cog.role_in_stack),
+                if cog.is_conscious { "意识主栈" } else { "阴影功能" },
+                cog.score,
+                escape_html(cog.description)
+            ));
+        }
+        html.push_str("</div>");
+    } else {
+        html.push_str(&format!(
+            r#"<p>你的前四意识功能栈：<b>{}</b></p>{}"#,
+            escape_html(&profile.functions_conscious.join(" → ")),
+            pro_lock_card(FeatureGate::FacetsAndCognitive, "/pro")
+        ));
+    }
+    html.push_str("</article>");
+
+    // Loop & Grip
+    html.push_str(
+        r#"<article id="loop-grip" class="card wide"><h2>Loop 内耗循环与 Grip 高压脱困手册</h2>"#,
+    );
+    if is_pro {
+        html.push_str(&format!(
+            r#"<div class="loop-grip-grid">
+  <section class="loop-card">
+    <h3>内耗循环：{}</h3>
+    <p><b>典型症状：</b>{}</p>
+    <p><b>高频诱因：</b>{}</p>
+    <ul>{}</ul>
+  </section>
+  <section class="grip-card">
+    <h3>高压抓握：{}</h3>
+    <p><b>典型症状：</b>{}</p>
+    <p><b>高频诱因：</b>{}</p>
+    <ul>{}</ul>
+  </section>
+</div>"#,
+            escape_html(profile.loop_pattern.name),
+            escape_html(profile.loop_pattern.symptoms),
+            escape_html(profile.loop_pattern.triggers),
+            profile
+                .loop_pattern
+                .recovery
+                .iter()
+                .map(|s| format!("<li>{}</li>", escape_html(s)))
+                .collect::<String>(),
+            escape_html(profile.grip_pattern.name),
+            escape_html(profile.grip_pattern.symptoms),
+            escape_html(profile.grip_pattern.triggers),
+            profile
+                .grip_pattern
+                .recovery
+                .iter()
+                .map(|s| format!("<li>{}</li>", escape_html(s)))
+                .collect::<String>(),
+        ));
+    } else {
+        html.push_str(&pro_lock_card(FeatureGate::FacetsAndCognitive, "/pro"));
+    }
+    html.push_str("</article>");
+
+    // Strengths & Blindspots
+    html.push_str(
+        r#"<article id="strengths" class="card"><h2>五大深度优势</h2><div class="form-grid">"#,
+    );
+    for st in profile.strengths {
+        html.push_str(&format!(
+            r#"<div class="trait-box"><h3>{}</h3><p><b>高能场景：</b>{}</p><p><b>价值贡献：</b>{}</p></div>"#,
+            escape_html(st.title),
+            escape_html(st.scene),
+            escape_html(st.guidance)
+        ));
+    }
+    html.push_str("</div></article>");
+
+    html.push_str(r#"<article class="card"><h2>五大常见盲点与微动作</h2><div class="form-grid">"#);
+    for bl in profile.blindspots {
+        html.push_str(&format!(
+            r#"<div class="trait-box"><h3>{}</h3><p><b>触发场景：</b>{}</p><p><b>修正动作：</b>{}</p></div>"#,
+            escape_html(bl.title),
+            escape_html(bl.scene),
+            escape_html(bl.guidance)
+        ));
+    }
+    html.push_str("</div></article>");
+
+    // Career Strategy + Recommended & Pitfall Careers
+    html.push_str(&format!(
+        r#"<article id="career" class="card wide">
+  <h2>职业战略、细分适配岗位与避坑指南</h2>
+  <p class="lead">{}</p>
+  <div class="badge-row" style="margin-bottom:14px">"#,
+        escape_html(career_prof.mission_statement)
+    ));
+    for job in &rec_jobs {
+        html.push_str(&format!(
+            r#"<a class="type-chip {}" href="/careers/{}">{} →</a>"#,
+            role_class(&result.kind),
+            job.slug,
+            escape_html(job.title)
+        ));
+    }
+    html.push_str("</div>");
+    if is_pro {
+        html.push_str(&format!(
+            r#"<div class="deep-grid">
+  <section><h3>理想环境标尺</h3><ul>
+    <li><b>协作密度：</b>{}</li>
+    <li><b>自主度：</b>{}</li>
+    <li><b>反馈周期：</b>{}</li>
+    <li><b>层级容忍：</b>{}</li>
+    <li><b>变化节奏：</b>{}</li>
+  </ul></section>
+  <section><h3>领导力、向上管理与面试谈薪</h3><ul>
+    <li><b>作为领导：</b>{}</li>
+    <li><b>向上管理：</b>{}</li>
+    <li><b>简历与 STAR 面试：</b>{}</li>
+    <li><b>谈薪策略：</b>{}</li>
+  </ul></section>
+</div>
+<h3 style="margin-top:18px">四大易消耗避坑岗位与任务重构</h3>
+<div class="trait-grid">"#,
+            escape_html(career_prof.ideal_work_env.collaboration_density),
+            escape_html(career_prof.ideal_work_env.autonomy_need),
+            escape_html(career_prof.ideal_work_env.feedback_cycle),
+            escape_html(career_prof.ideal_work_env.hierarchy_tolerance),
+            escape_html(career_prof.ideal_work_env.change_cadence),
+            escape_html(career_prof.as_leader),
+            escape_html(career_prof.upward_management),
+            escape_html(career_prof.resume_and_interview),
+            escape_html(career_prof.negotiation_strategy),
+        ));
+        for pit in career_prof.pitfall_careers {
+            html.push_str(&format!(
+                r#"<div class="trait-box"><h3>避坑：{}</h3><p><b>为何消耗：</b>{}</p><p><b>在岗重构：</b>{}</p></div>"#,
+                escape_html(pit.title),
+                escape_html(pit.why_draining),
+                escape_html(pit.crafting_fix)
+            ));
+        }
+        html.push_str(&format!(
+            r#"</div><p style="margin-top:14px"><a class="primary" href="/careers?kind={}">进入 84+ 细分职业库筛选 {} 岗位 →</a></p>"#,
+            result.kind, result.kind
+        ));
+    } else {
+        html.push_str(&pro_lock_card(FeatureGate::CareerExplorer, "/careers"));
+    }
+    html.push_str("</article>");
+
+    // 6 Life Domain Topics
+    html.push_str(&format!(
+        r#"<article id="topics" class="card wide report-domain-card">
+  <div><h2>{} 六大逐型定制深度专栏</h2><p>点击任意专题进入完整的 6 节深度解析与可执行清单/话术（无模板套话）。</p></div>
+  <div>"#,
+        result.kind
+    ));
+    for domain in TopicDomain::ALL {
+        html.push_str(&format!(
+            r#"<a href="/type/{}/{}"><i>{}</i><span>{} 深度专栏</span></a>"#,
+            result.kind,
+            domain.slug(),
+            domain.icon(),
+            domain.label()
+        ));
+    }
+    html.push_str(&format!(
+        r#"<a class="pair-entry" href="/journal?kind={}">开启 {} 专属 30/90 天成长微实验打卡 →</a></div></article>"#,
+        result.kind, result.kind
+    ));
+
+    // 16-type Ranked Compatibility Groups
+    html.push_str(r#"<article id="relations" class="card wide"><h2>全 16 型分层关系协调地图</h2><p>按荣格型间动力学与默认翻译成本分为四档，点击任意人格立即查看双向沟通手册、误解翻译对照与五场景相处法则。</p><div class="ranked-groups">"#);
+    for group in &ranked_groups {
+        html.push_str(&format!(
+            r#"<div class="ranked-group"><h3>{}</h3><p>{}</p><div class="ranked-items">"#,
+            group.title, group.subtitle
+        ));
+        for item in &group.items {
+            html.push_str(&format!(
+                r#"<a href="/compatibility/{}/{}"><b>{} · {}</b><strong>{} 分 · {}</strong><small>{}</small></a>"#,
+                result.kind,
+                item.partner_kind,
+                item.partner_kind,
+                escape_html(item.partner_name),
+                item.overall_score,
+                item.harmony_tier.badge(),
+                escape_html(item.relation_label)
+            ));
+        }
+        html.push_str("</div></div>");
+    }
+    html.push_str("</div></article>");
+
+    // Famous Figures
+    html.push_str(r#"<article id="famous" class="card wide"><h2>古今中外代表人物与角色风格解构</h2><p>以下示例仅用于帮助理解风格特征，不代表本人官方测评认证。</p><div class="famous-grid">"#);
+    for fig in profile.famous_figures {
+        html.push_str(&format!(
+            r#"<div class="famous-card"><b>{}</b><small>{}</small><p>{}</p></div>"#,
+            escape_html(fig.name),
+            escape_html(fig.domain),
+            escape_html(fig.analysis)
+        ));
+    }
+    html.push_str("</div></article>");
+
+    // Share Card Preview
+    if let Some(id) = report_id {
+        html.push_str(r#"<article id="share-card" class="card wide"><h2>高清人格名片海报与 22 章文档导出</h2>"#);
+        if is_pro {
+            html.push_str(&format!(
+                r#"<div class="card-preview-box">
+  <img src="/report/{id}/card.svg" alt="{} 人格名片海报">
+  <div>
+    <h3>1080×1920 自包含高清竖版 SVG 名片</h3>
+    <p>内嵌原创 2.5D 动物化身、四维比例条、荣格认知主栈与跨场景稳态徽章，可直接下载发朋友圈或团队自我介绍。</p>
+    <div class="hero-actions">
+      <a class="primary" href="/report/{id}/card.svg?download=1">下载名片 SVG</a>
+      <a href="/report/{id}/export.pdf">下载 22 章 PDF 报告</a>
+      <a href="/report/{id}/export.docx">下载 22 章 Word 报告</a>
+    </div>
+  </div>
+</div>"#,
+                result.kind
+            ));
+        } else {
+            html.push_str(&pro_lock_card(FeatureGate::ReportExportsAndCard, "/pro"));
+        }
+        html.push_str("</article>");
+    }
+
+    html.push_str("</div></div></div></main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_history_page(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let mut html = shell_start("MBTI | 测评记录与趋势演变", Some(entitlement));
+    let account_name = snapshot
+        .map(|s| s.active.display_name.as_str())
+        .unwrap_or("默认档案");
+    let assessments = snapshot
+        .map(|s| s.assessments.as_slice())
+        .unwrap_or_default();
+
+    html.push_str(&format!(
+        r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">UNIFIED LOCAL SQLITE HISTORY</p>
+  <h1>测评记录与演变趋势</h1>
+  <p>当前档案：<b>{}</b>（共 {} 次测评记录）。全端统一保存在本机 SQLite，可随时重开报告、导出文档或切换档案。</p>
+  <div class="hero-actions" style="margin-top:14px">
+    <a class="primary" href="/test?questions=40&restart=1">开始一次新的测评</a>
+    <a href="/accounts">切换/管理本地档案与备份</a>
+  </div>
+</section>"#,
+        escape_html(account_name),
+        assessments.len()
+    ));
+
+    if let Some(trend_svg) = render_history_trend_svg(assessments) {
+        html.push_str(&format!(
+            r#"<section class="card" style="margin-bottom:18px"><h2>多次测评四维与清晰度演变图</h2><p>实线代表整体倾向清晰度，虚线对应 E/I、S/N、T/F、J/P 四维占比随题量与时间的变化。</p>{trend_svg}</section>"#
+        ));
+    }
+
+    if assessments.is_empty() {
+        html.push_str(r#"<section class="card"><h2>当前档案还没有测评记录</h2><p>完成一次 40 题以上测评后，结果和 22 章完整报告会自动保存在这里。</p><a class="primary" href="/test?questions=40">立即开始 40 题测评</a></section>"#);
+    } else {
+        html.push_str(r#"<section class="type-catalog">"#);
+        for item in assessments {
+            let prof = profile_for(&item.kind);
+            html.push_str(&format!(
+                r#"<a class="type-tile {}" href="/report/{}">
+  <img src="{}" alt="{}" style="width:100%;aspect-ratio:1;border-radius:16px;object-fit:cover">
+  <div>
+    <span>{} · {} 题</span>
+    <h3>{} {}</h3>
+    <p>倾向清晰度 {}% · 报告编号 {} · 本地 SQLite 永久保存</p>
+    <b>打开深度报告 <i>→</i></b>
+  </div>
+</a>"#,
+                role_class(&item.kind),
+                escape_html(&item.report_id),
+                avatar_url(&item.kind),
+                escape_html(&item.kind),
+                escape_html(prof.role),
+                item.question_count,
+                escape_html(&item.kind),
+                escape_html(prof.name),
+                item.confidence,
+                escape_html(&item.report_id)
+            ));
+        }
+        html.push_str("</section>");
+    }
+    html.push_str("</main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_accounts_page(
+    snapshot: &AccountSnapshot,
+    entitlement: &EntitlementSnapshot,
+    notice: Option<&str>,
+    error: Option<&str>,
+) -> String {
+    let mut html = shell_start("MBTI | 多档案管理与 JSON 备份恢复", Some(entitlement));
+    html.push_str(r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">OFFLINE-FIRST DATA SOVEREIGNTY</p>
+  <h1>本地多档案管理与数据备份</h1>
+  <p>Web 与移动 App 共享同一本机 SQLite 仓储（涵盖测评记录、草稿、亲友关系簿、团队工作区、30/90 天打卡与观察日记），并保留标准 SyncProvider 同步接口。</p>
+</section>"#);
+
+    if let Some(msg) = notice {
+        let label = match msg {
+            "renamed" => "档案名称已更新。",
+            "deleted" => "选定档案已安全删除。",
+            "restored" => "JSON 备份已通过结构校验并成功导入本机 SQLite！",
+            _ => "操作已完成。",
+        };
+        html.push_str(&format!(r#"<div class="notice-banner">✓ {label}</div>"#));
+    }
+    if let Some(err) = error {
+        html.push_str(&format!(
+            r#"<div class="notice-banner warn">⚠ {}</div>"#,
+            escape_html(err)
+        ));
+    }
+
+    html.push_str(r#"<div class="report-grid"><article class="card"><h2>已有本地档案</h2><div class="form-grid">"#);
+    let can_delete = snapshot.accounts.len() > 1;
+    for acc in &snapshot.accounts {
+        let active = acc.id == snapshot.active.id;
+        html.push_str(&format!(
+            r#"<div class="trait-box" style="{}">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <b>{} {}</b>
+    <span class="tier-pill {}">{}</span>
+  </div>"#,
+            if active {
+                "border-color:var(--teal);background:#edf7f4"
+            } else {
+                ""
+            },
+            escape_html(&acc.display_name),
+            if active { "（当前使用中）" } else { "" },
+            if active { "tier-pro" } else { "tier-smooth" },
+            if active { "当前" } else { "独立档案" }
+        ));
+        if active {
+            html.push_str(&format!(
+                r#"<form method="post" action="/accounts/rename" style="display:flex;gap:8px;margin-top:10px">
+  <input type="hidden" name="account_id" value="{}">
+  <input name="display_name" maxlength="24" value="{}" style="flex:1;min-height:38px;padding:6px 10px;border:1px solid var(--line);border-radius:8px">
+  <button type="submit">重命名</button>
+</form>"#,
+                escape_html(&acc.id),
+                escape_html(&acc.display_name)
+            ));
+        } else {
+            html.push_str(&format!(
+                r#"<div style="display:flex;gap:8px;margin-top:10px">
+  <form method="post" action="/accounts/switch" style="margin:0"><input type="hidden" name="account_id" value="{}"><button class="primary" type="submit">切换到此档案</button></form>"#,
+                escape_html(&acc.id)
+            ));
+            if can_delete {
+                html.push_str(&format!(
+                    r#"<form method="post" action="/accounts/delete" style="margin:0"><input type="hidden" name="account_id" value="{}"><button type="submit">删除</button></form>"#,
+                    escape_html(&acc.id)
+                ));
+            }
+            html.push_str("</div>");
+        }
+        html.push_str("</div>");
+    }
+    html.push_str(r#"</div></article>
+<article class="card">
+  <h2>新建独立本地档案</h2>
+  <p>适合分别追踪「工作状态」「生活状态」或为伴侣、家人建立独立测评与成长空间。</p>
+  <form class="form-grid" method="post" action="/accounts/create">
+    <div class="form-field">
+      <label for="new-acc-name">档案名称</label>
+      <input id="new-acc-name" name="display_name" maxlength="24" required placeholder="例如：工作人格档案">
+    </div>
+    <button class="primary" type="submit">创建并立即切换</button>
+  </form>
+  <hr style="margin:22px 0;border:0;border-top:1px solid var(--line)">
+  <h2>全量 JSON 备份导出与校验恢复</h2>
+  <p>更换设备或重装前可一键导出全部档案、测评、关系簿、团队、打卡与观察日记为 JSON；导入时严格校验字段白名单，损坏 JSON 不会影响当前库。</p>
+  <div class="hero-actions" style="margin:12px 0">
+    <a class="primary" href="/accounts/backup.json">下载全量备份 (.json)</a>
+  </div>
+  <form class="form-grid" method="post" action="/accounts/restore">
+    <div class="form-field">
+      <label for="backup-json">粘贴备份 JSON 内容导入恢复</label>
+      <textarea id="backup-json" name="backup_json" required placeholder='{"format":"mbti-local-backup", ...}'></textarea>
+    </div>
+    <button type="submit">校验并安全导入恢复</button>
+  </form>
+</article></div></main>"#);
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_types_page() -> String {
+    let mut html = shell_start("MBTI | 16 型人格深度百科图鉴", None);
+    html.push_str(r#"<main class="content-page">
+<section class="editorial-hero">
+  <div>
+    <p class="eyebrow">16 PERSONALITIES ENCYCLOPEDIA</p>
+    <h1>16 种理解世界与创造价值的方式</h1>
+    <p>每种人格均含完整荣格八维与 5–8 阴影栈、Loop/Grip 脱困手册、84+ 细分职业适配与避坑、6 位名人风格解构、6 大逐型定制生活专栏与全 16 型分层关系榜。</p>
+    <div class="hero-actions">
+      <a class="primary" href="/#length">测测我的类型</a>
+      <a href="/compare">12 组易混类型辨析</a>
+      <a href="/careers">84+ 细分职业库</a>
+    </div>
+  </div>
+  <div class="atlas-board" role="img" aria-label="16 型原创动物化身图谱"></div>
+</section>
+<section class="type-catalog">"#);
+    for kind in PERSONALITY_KINDS {
+        let p = profile_for(kind);
+        html.push_str(&format!(
+            r#"<a class="type-tile {}" href="/type/{kind}">
+  <img src="{}" alt="{kind} {}" style="width:100%;aspect-ratio:1;border-radius:18px;object-fit:cover">
+  <div>
+    <span>{} · {}</span>
+    <h3>{kind} · {}</h3>
+    <p>{}</p>
+    <b>进入 {kind} 深度主页 <i>→</i></b>
+  </div>
+</a>"#,
+            role_class(kind),
+            avatar_url(kind),
+            escape_html(p.avatar_name),
+            escape_html(p.role),
+            escape_html(p.avatar_name),
+            escape_html(p.name),
+            escape_html(p.tagline)
+        ));
+    }
+    html.push_str("</section></main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_type_page(
+    kind: &str,
+    topic: Option<&str>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let p = profile_for(kind);
+    let mut html = shell_start(
+        &format!(
+            "{} {} | {}",
+            kind,
+            p.name,
+            topic.map(topic_label).unwrap_or("深度心理百科")
+        ),
+        Some(entitlement),
+    );
+    html.push_str(&format!(
+        r#"<main class="type-page {}">
+<section class="type-hero">
+  <div class="type-hero-copy">
+    <p class="eyebrow">{} · {}</p>
+    <h1>{kind}<span>{}</span></h1>
+    <p class="hero-lead">{}</p>
+    <div class="trait-letter-row">
+      <span><b>{}</b>主导</span>
+      <span><b>{}</b>辅助</span>
+      <span><b>{}</b>第三</span>
+      <span><b>{}</b>劣势</span>
+    </div>
+  </div>
+  <div class="type-character">
+    <img class="atlas-hero" src="{}" alt="{kind} {}">
+    <span>{} · {}</span>
+  </div>
+</section>
+<nav class="topic-nav">
+  <a class="{}" href="/type/{kind}">总览百科</a>"#,
+        role_class(kind),
+        escape_html(p.role),
+        escape_html(p.avatar_name),
+        escape_html(p.name),
+        escape_html(p.tagline),
+        escape_html(
+            p.functions_conscious[0]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+        ),
+        escape_html(
+            p.functions_conscious[1]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+        ),
+        escape_html(
+            p.functions_conscious[2]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+        ),
+        escape_html(
+            p.functions_conscious[3]
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+        ),
+        avatar_url(kind),
+        escape_html(p.avatar_name),
+        escape_html(p.avatar_name),
+        escape_html(p.avatar_story),
+        if topic.is_none() { "active" } else { "" }
+    ));
+    for domain in TopicDomain::ALL {
+        let active = if topic == Some(domain.slug()) {
+            "active"
+        } else {
+            ""
+        };
+        html.push_str(&format!(
+            r#"<a class="{active}" href="/type/{kind}/{}">{} {}</a>"#,
+            domain.slug(),
+            domain.icon(),
+            domain.label()
+        ));
+    }
+    html.push_str(&format!(
+        r#"<a href="/careers?kind={kind}">适配职业</a><a href="/journal?kind={kind}">30/90 天打卡</a></nav>"#
+    ));
+
+    if let Some(domain) = topic.and_then(TopicDomain::parse) {
+        let content = topic_content(kind, domain);
+        html.push_str(&format!(
+            r#"<section class="topic-story">
+  <header>
+    <p class="eyebrow">{} · {} 专属深度专栏</p>
+    <h2>{} {}</h2>
+    <p class="lead">{}</p>
+  </header>
+  <div class="topic-sections">"#,
+            kind,
+            domain.label(),
+            kind,
+            domain.label(),
+            escape_html(content.lead)
+        ));
+        let visible_count = if is_pro { 6 } else { 2 };
+        for (idx, sec) in content.sections.iter().take(visible_count).enumerate() {
+            html.push_str(&format!(
+                r#"<article>
+  <span>SECTION 0{}</span>
+  <h3>{}</h3>
+  <p>{}</p>
+  <ul class="clean-list">{}</ul>
+</article>"#,
+                idx + 1,
+                escape_html(sec.title),
+                escape_html(sec.analysis),
+                sec.actions
+                    .iter()
+                    .map(|a| format!("<li>{}</li>", escape_html(a)))
+                    .collect::<String>()
+            ));
+        }
+        html.push_str("</div>");
+        if !is_pro {
+            html.push_str(&pro_lock_card(
+                FeatureGate::FullTopicGuides,
+                &format!("/type/{kind}/{}", domain.slug()),
+            ));
+        }
+        html.push_str(&format!(
+            r#"<div class="action-panel">
+  <div>
+    <p class="eyebrow">ACTIONABLE FOLLOW-UP</p>
+    <h2>把 {kind} 的{}洞察落进日常微实验</h2>
+    <p>前往成长打卡台直接勾选 30/90 天任务并记录高能/消耗观察日记。</p>
+  </div>
+  <a href="/journal?kind={kind}">前往 {kind} 打卡台 →</a>
+</div></section>"#,
+            domain.label()
+        ));
+    } else {
+        let career_prof = career_profile_for(kind);
+        let rec_jobs = recommended_careers_for(kind);
+        let ranked = ranked_compatibility_groups(kind);
+
+        html.push_str(&format!(
+            r#"<section class="story-grid">
+  <article class="story-card story-lead">
+    <p class="eyebrow">CORE ARCHETYPE</p>
+    <h2>深度核心画像</h2>
+    <p>{}</p>
+    <blockquote>「{}」</blockquote>
+  </article>
+  <article class="story-card"><span class="card-index">01</span><h3>内在驱动力与决策链</h3><p><b>深层渴望：</b>{}</p><p><b>决策机制：</b>{}</p></article>
+  <article class="story-card"><span class="card-index">02</span><h3>别人眼中 vs 真实的你</h3><p><b>外在印象：</b>{}</p><p><b>内在真实：</b>{}</p></article>
+  <article class="story-card"><span class="card-index">03</span><h3>五大深度优势</h3><ul class="clean-list">{}</ul></article>
+  <article class="story-card"><span class="card-index">04</span><h3>五大常见盲点与修正</h3><ul class="clean-list">{}</ul></article>
+  <article class="story-card wide"><span class="card-index">05</span><h3>荣格八维认知全栈（主 4 + 阴影 4）</h3>
+    <div class="narrative-columns">
+      <div><h3>意识主栈 1–4</h3><ul class="clean-list">{}</ul></div>
+      <div><h3>阴影栈 5–8</h3><ul class="clean-list">{}</ul><p style="margin-top:10px;font-size:13px">{}</p></div>
+    </div>
+  </article>
+  <article class="story-card wide"><span class="card-index">06</span><h3>Loop 内耗与 Grip 高压脱困</h3>
+    <div class="loop-grip-grid">
+      <section class="loop-card"><h3>{}</h3><p>{}</p><p><b>诱因：</b>{}</p><ul class="clean-list">{}</ul></section>
+      <section class="grip-card"><h3>{}</h3><p>{}</p><p><b>诱因：</b>{}</p><ul class="clean-list">{}</ul></section>
+    </div>
+  </article>
+  <article class="story-card wide"><span class="card-index">07</span><h3>职业战略与适配细分岗位</h3>
+    <p>{}</p>
+    <div class="badge-row" style="margin:10px 0 14px">{}</div>
+    <p><b>沟通口诀：</b>{} · <b>团队定位：</b>{}</p>
+    <a class="primary" href="/type/{kind}/career">阅读 {kind} 完整职业与面试专栏 →</a>
+  </article>
+  <article class="story-card wide"><span class="card-index">08</span><h3>古今中外代表人物解构</h3>
+    <div class="famous-grid">{}</div>
+  </article>
+</section>"#,
+            escape_html(p.core_summary),
+            escape_html(p.tagline),
+            escape_html(p.inner_motivation),
+            escape_html(p.decision_mechanism),
+            escape_html(p.public_vs_private.0),
+            escape_html(p.public_vs_private.1),
+            p.strengths
+                .iter()
+                .map(|s| format!("<li><b>{}</b>：{}（{}）</li>", escape_html(s.title), escape_html(s.scene), escape_html(s.guidance)))
+                .collect::<String>(),
+            p.blindspots
+                .iter()
+                .map(|b| format!("<li><b>{}</b>：{}（修正：{}）</li>", escape_html(b.title), escape_html(b.scene), escape_html(b.guidance)))
+                .collect::<String>(),
+            p.functions_conscious
+                .iter()
+                .enumerate()
+                .map(|(i, f)| format!("<li><b>{}</b>：{}</li>", ["主导", "辅助", "第三", "劣势"][i], escape_html(f)))
+                .collect::<String>(),
+            p.functions_shadow
+                .iter()
+                .enumerate()
+                .map(|(i, f)| format!("<li><b>{}</b>：{}</li>", ["5 对立", "6 批评", "7 盲点", "8 魔鬼"][i], escape_html(f)))
+                .collect::<String>(),
+            escape_html(p.shadow_summary),
+            escape_html(p.loop_pattern.name),
+            escape_html(p.loop_pattern.symptoms),
+            escape_html(p.loop_pattern.triggers),
+            p.loop_pattern.recovery.iter().map(|r| format!("<li>{}</li>", escape_html(r))).collect::<String>(),
+            escape_html(p.grip_pattern.name),
+            escape_html(p.grip_pattern.symptoms),
+            escape_html(p.grip_pattern.triggers),
+            p.grip_pattern.recovery.iter().map(|r| format!("<li>{}</li>", escape_html(r))).collect::<String>(),
+            escape_html(career_prof.mission_statement),
+            rec_jobs
+                .iter()
+                .map(|j| format!(r#"<a class="type-chip {}" href="/careers/{}">{} →</a>"#, role_class(kind), j.slug, escape_html(j.title)))
+                .collect::<String>(),
+            escape_html(p.communication.motto),
+            escape_html(p.workplace_role),
+            p.famous_figures
+                .iter()
+                .map(|f| format!(r#"<div class="famous-card"><b>{}</b><small>{}</small><p>{}</p></div>"#, escape_html(f.name), escape_html(f.domain), escape_html(f.analysis)))
+                .collect::<String>(),
+        ));
+
+        html.push_str(r#"<section class="domain-grid"><div class="content-intro"><h2>进入六大深度生活专栏</h2></div><div class="domain-links">"#);
+        for d in TopicDomain::ALL {
+            let tc = topic_content(kind, d);
+            html.push_str(&format!(
+                r#"<a href="/type/{kind}/{}"><i>{}</i><span>{}</span><h3>{}</h3><p>{}</p><b>阅读 6 节专栏 →</b></a>"#,
+                d.slug(),
+                d.icon(),
+                kind,
+                d.label(),
+                escape_html(tc.lead)
+            ));
+        }
+        html.push_str("</div></section>");
+
+        html.push_str(r#"<section class="pair-strip"><div><p class="eyebrow">16-TYPE RELATIONSHIP MAP</p><h2>分层关系协调榜单</h2><p>点击任意类型查看双向交流剧本、误解翻译对照与五大场景相处法则。</p></div><div class="ranked-groups">"#);
+        for g in &ranked {
+            html.push_str(&format!(
+                r#"<div class="ranked-group"><h3>{}</h3><p>{}</p><div class="ranked-items">"#,
+                g.title, g.subtitle
+            ));
+            for item in &g.items {
+                html.push_str(&format!(
+                    r#"<a href="/compatibility/{kind}/{}"><b>{} · {}</b><strong>{} 分</strong><small>{}</small></a>"#,
+                    item.partner_kind,
+                    item.partner_kind,
+                    escape_html(item.partner_name),
+                    item.overall_score,
+                    escape_html(item.relation_label)
+                ));
+            }
+            html.push_str("</div></div>");
+        }
+        html.push_str("</div></section>");
+    }
+
+    html.push_str("</main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_careers_page(
+    category: Option<&str>,
+    kind: Option<&str>,
+    query: Option<&str>,
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let entries = filter_careers(category, kind, query);
+    let user_kind = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str());
+    let mut html = shell_start("MBTI | 84+ 细分职业探索库与求职规划", Some(entitlement));
+    html.push_str(&format!(
+        r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">CAREER EXPLORER · {} OCCUPATIONS</p>
+  <h1>细分职业探索库</h1>
+  <p>覆盖 10 大行业、{} 个真实细分岗位。每个职业均拆解一周真实工作日常、核心认知适配、双通道晋升、消耗雷区与入门硬技能。</p>
+</section>
+<form class="filter-bar" method="get" action="/careers">
+  <select name="category" aria-label="按行业筛选"><option value="all">全部 10 大行业</option>"#,
+        all_careers().len(),
+        all_careers().len()
+    ));
+    for cat in CAREER_CATEGORIES {
+        let sel = if category == Some(cat.slug) {
+            " selected"
+        } else {
+            ""
+        };
+        html.push_str(&format!(
+            r#"<option value="{}"{sel}>{}</option>"#,
+            cat.slug, cat.label
+        ));
+    }
+    html.push_str(r#"</select><select name="kind" aria-label="按人格筛选"><option value="">全部 16 型人格</option>"#);
+    for k in PERSONALITY_KINDS {
+        let sel = if kind.map(|v| v.eq_ignore_ascii_case(k)).unwrap_or(false) {
+            " selected"
+        } else {
+            ""
+        };
+        html.push_str(&format!(
+            r#"<option value="{k}"{sel}>{k} · {}</option>"#,
+            profile_for(k).name
+        ));
+    }
+    html.push_str(&format!(
+        r#"</select><input type="search" name="q" value="{}" placeholder="搜索岗位名、技能或关键词…">
+  <button class="primary" type="submit">筛选岗位</button>
+  <a href="/careers" style="font-size:13px;color:var(--teal-dark);font-weight:800">重置</a>
+</form>"#,
+        escape_html(query.unwrap_or_default())
+    ));
+
+    if let Some(uk) = user_kind {
+        html.push_str(&format!(
+            r#"<div class="notice-banner">当前档案已测人格：<b>{uk}</b> · <a href="/careers?kind={uk}" style="text-decoration:underline">只看最适配 {uk} 的岗位</a> · <a href="/type/{uk}/career" style="text-decoration:underline">查看 {uk} 避坑与面试战略</a></div>"#
+        ));
+    }
+
+    html.push_str(&format!(
+        r#"<p style="margin-bottom:14px;font-weight:800">共匹配到 {} 个细分职业</p><section class="career-grid">"#,
+        entries.len()
+    ));
+    for entry in entries {
+        html.push_str(&format!(
+            r#"<a class="career-card" href="/careers/{}">
+  <header><h3>{}</h3><span class="cat-tag">{}</span></header>
+  <p style="margin:0;font-size:13.5px">{}</p>
+  <div class="badge-row">{}</div>
+</a>"#,
+            entry.slug,
+            escape_html(entry.title),
+            category_label(entry.category),
+            escape_html(entry.one_liner),
+            entry
+                .best_types
+                .iter()
+                .map(|t| format!(r#"<span class="type-chip {}">{t}</span>"#, role_class(t)))
+                .collect::<String>()
+        ));
+    }
+    html.push_str("</section></main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_career_detail_page(
+    entry: &CareerEntry,
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let user_kind = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str());
+    let mut html = shell_start(
+        &format!("{} | MBTI 职业说明书", entry.title),
+        Some(entitlement),
+    );
+    html.push_str(&format!(
+        r#"<main class="content-page">
+<p style="margin-bottom:10px"><a href="/careers" style="color:var(--teal-dark);font-weight:850">← 返回 84+ 细分职业库</a></p>
+<section class="card">
+  <span class="tier-pill tier-smooth">{}</span>
+  <h1 style="margin:12px 0;font-size:clamp(2rem,4vw,3.2rem)">{}</h1>
+  <p class="lead">{}</p>
+  <div class="badge-row" style="margin-top:12px">
+    <span style="font-size:12px;font-weight:800;color:var(--muted)">核心适配：</span>{}
+    <span style="font-size:12px;font-weight:800;color:var(--muted);margin-left:8px">潜力跨界：</span>{}
+  </div>
+</section>"#,
+        category_label(entry.category),
+        escape_html(entry.title),
+        escape_html(entry.one_liner),
+        entry
+            .best_types
+            .iter()
+            .map(|t| format!(r#"<a class="type-chip {}" href="/type/{t}/career">{t}</a>"#, role_class(t)))
+            .collect::<String>(),
+        entry
+            .secondary_types
+            .iter()
+            .map(|t| format!(r#"<a class="type-chip" href="/type/{t}/career">{t}</a>"#))
+            .collect::<String>(),
+    ));
+
+    if let Some(uk) = user_kind {
+        let fit = career_fit_for_type(entry, uk);
+        html.push_str(&format!(
+            r#"<section class="card accent" style="margin-top:16px">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <h2>与你的已测人格（{uk}）适配度评估</h2>
+    <span class="tier-pill tier-pro">{} · {} 分</span>
+  </div>
+  <p>{}</p>
+  <div class="deep-grid">
+    <section><h3>你在该岗位的发力优势</h3><p>{}</p></section>
+    <section><h3>需提前布局的风险与重构</h3><p>{}</p></section>
+  </div>
+</section>"#,
+            fit.level_label,
+            fit.score,
+            escape_html(&fit.summary),
+            escape_html(&fit.strengths_in_role),
+            escape_html(&fit.watchouts_in_role)
+        ));
+    }
+
+    if is_pro {
+        html.push_str(&format!(
+            r#"<section class="report-grid" style="margin-top:16px">
+  <article class="card"><h3>典型一周真实工作日常</h3><p>{}</p></article>
+  <article class="card"><h3>核心认知适配原理</h3><p>{}</p></article>
+  <article class="card"><h3>专家线 / 管理线双通道发展</h3><p>{}</p></article>
+  <article class="card"><h3>岗位高频消耗与劝退雷区</h3><p>{}</p></article>
+  <article class="card wide"><h3>入门门槛、核心硬技能与作品集验证点</h3><p>{}</p></article>
+</section>"#,
+            escape_html(entry.daily_reality),
+            escape_html(entry.cognitive_fit),
+            escape_html(entry.growth_tracks),
+            escape_html(entry.energy_drains),
+            escape_html(entry.entry_and_skills)
+        ));
+    } else {
+        html.push_str(&pro_lock_card(
+            FeatureGate::CareerExplorer,
+            &format!("/careers/{}", entry.slug),
+        ));
+    }
+
+    html.push_str("</main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_compatibility_landing(snapshot: Option<&AccountSnapshot>) -> String {
+    let default_left = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str())
+        .unwrap_or("INTP");
+    let mut html = shell_start("MBTI | 16×16 荣格关系动力学与交流配合引擎", None);
+    html.push_str(r#"<main class="content-page">
+<section class="pair-hero">
+  <div>
+    <p class="eyebrow">256 INTERTYPE DYNAMICS</p>
+    <h1>不同性格之间是协调还是碰撞？怎么交流配合？</h1>
+    <p>基于荣格 16 类型间认知交互模型，为全部 256 组双向组合给出明确 5 档协调度定级、A→B 与 B→A 双向交流手册、高频误解翻译对照、职场分工配合、五大场景相处法则与冲突修复剧本。</p>
+    <div class="hero-actions">
+      <a class="primary" href="/circle">管理我的亲友/同事关系簿</a>
+      <a href="/team">打开 2–8 人团队动力学分析仪</a>
+    </div>
+  </div>
+  <div class="orbit-demo"><span>INTP</span><i>×</i><span>ENTJ</span></div>
+</section>
+<section class="pair-builder">
+  <h2>选择任意两种人格生成深度关系报告</h2>
+  <form id="web-pair-form">
+    <label>A 方人格<select id="pair-left">"#);
+    for k in PERSONALITY_KINDS {
+        let sel = if k == default_left { " selected" } else { "" };
+        html.push_str(&format!(
+            r#"<option value="{k}"{sel}>{k} · {}</option>"#,
+            profile_for(k).name
+        ));
+    }
+    html.push_str(r#"</select></label><span>×</span><label>B 方人格<select id="pair-right">"#);
+    for k in PERSONALITY_KINDS {
+        let sel = if k == "ENTJ" { " selected" } else { "" };
+        html.push_str(&format!(
+            r#"<option value="{k}"{sel}>{k} · {}</option>"#,
+            profile_for(k).name
+        ));
+    }
+    html.push_str(r#"</select></label><button class="primary" type="submit">生成 256 组深度关系指南</button></form>
+  <script>document.getElementById('web-pair-form').addEventListener('submit',e=>{e.preventDefault();location.href='/compatibility/'+document.getElementById('pair-left').value+'/'+document.getElementById('pair-right').value;});</script>
+</section>
+<section class="featured-pairs">"#);
+    for (l, r, desc) in [
+        ("INTP", "ENTJ", "黄金影子互补 · 思考深度 × 推进执行"),
+        ("INFJ", "ENFP", "黄金影子互补 · 静水洞察 × 热情破圈"),
+        ("INTJ", "ENTP", "黄金影子互补 · 战略收敛 × 发散破局"),
+        ("ISTJ", "ESFP", "对偶全互补 · 严谨秩序 × 当下鲜活"),
+        ("ISFJ", "ENTP", "高张力对照 · 细致照料 × 颠覆创新"),
+        ("INTJ", "ESFJ", "对立碰撞镜子 · 冷静战略 × 热络人情"),
+    ] {
+        let pair = analyze_pair(l, r);
+        html.push_str(&format!(
+            r#"<a href="/compatibility/{l}/{r}"><b>{l} × {r}</b><span>{desc}</span><i>{} · {} 分 →</i></a>"#,
+            pair.harmony_tier.badge(),
+            pair.scores.overall
+        ));
+    }
+    html.push_str("</section></main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_compatibility_page(
+    left: &str,
+    right: &str,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let pair = analyze_pair(left, right);
+    let lp = profile_for(left);
+    let rp = profile_for(right);
+    let mut html = shell_start(
+        &format!("{left} × {right} | 关系协调度、双向交流与相处指南"),
+        Some(entitlement),
+    );
+    html.push_str(&format!(
+        r#"<main class="pair-report">
+<section class="pair-report-hero">
+  <a class="pair-character {}" href="/type/{left}">
+    <img src="{}" alt="{left}" style="width:170px;height:170px;border-radius:50%;object-fit:cover;border:5px solid rgba(255,255,255,.85)">
+    <span>{left}</span><h2>{}</h2>
+  </a>
+  <div class="pair-score">
+    <span class="tier-pill {}">{}</span>
+    <h1>{left} <i>×</i> {right}</h1>
+    <strong>{}</strong>
+    <span>{} · 对称综合协调度</span>
+    <div style="margin-top:12px"><a href="/compatibility/{right}/{left}" style="font-size:12px;color:var(--teal-dark);font-weight:900">⇄ 切换为 {right} → {left} 主视角</a> · <a href="/compare/{left}/{right}" style="font-size:12px;color:var(--teal-dark);font-weight:900">并排对比差异</a></div>
+  </div>
+  <a class="pair-character {}" href="/type/{right}">
+    <img src="{}" alt="{right}" style="width:170px;height:170px;border-radius:50%;object-fit:cover;border:5px solid rgba(255,255,255,.85)">
+    <span>{right}</span><h2>{}</h2>
+  </a>
+</section>
+
+<section class="pair-summary">
+  <p class="eyebrow">COGNITIVE INTERTYPE VERDICT</p>
+  <h2>{}</h2>
+  <p>{}</p>
+  <p class="quote-note">{}</p>
+</section>
+
+<section class="pair-metrics">"#,
+        role_class(left),
+        avatar_url(left),
+        escape_html(lp.name),
+        pair.harmony_tier.css_class(),
+        pair.harmony_tier.badge(),
+        pair.scores.overall,
+        pair.relation_kind.label(),
+        role_class(right),
+        avatar_url(right),
+        escape_html(rp.name),
+        pair.harmony_tier.badge(),
+        escape_html(&pair.summary),
+        escape_html(&pair.cognitive_bridge),
+    ));
+
+    for (label, hint, val) in [
+        (
+            "沟通理解度",
+            "双方默认语言与信息入口的顺畅程度",
+            pair.scores.conversation,
+        ),
+        (
+            "价值观协同",
+            "决策原则与情感期待的共识基础",
+            pair.scores.values,
+        ),
+        (
+            "日常节奏匹配",
+            "作息、规划、收口与弹性的生活摩擦度",
+            pair.scores.daily,
+        ),
+        (
+            "能力互补潜力",
+            "双方认知盲区互相托举的拼图完整度",
+            pair.scores.complement,
+        ),
+        (
+            "冲突修复效率",
+            "产生摩擦后降级理解与重建信任的难易度",
+            pair.scores.repair,
+        ),
+    ] {
+        html.push_str(&format!(
+            r#"<div class="pair-metric"><div><b>{label}</b><span>{hint}</span><strong>{val}</strong></div><i><u style="width:{val}%"></u></i></div>"#
+        ));
+    }
+    html.push_str("</section>");
+
+    // Why harmonious vs why friction
+    html.push_str(&format!(
+        r#"<section class="report-grid" style="margin-top:20px">
+  <article class="card"><h2>为什么容易协调与互相吸引</h2><ul>{}</ul></article>
+  <article class="card"><h2>为什么容易不协调与踩雷</h2><ul>{}</ul></article>
+</section>"#,
+        pair.why_harmonious
+            .iter()
+            .map(|s| format!("<li>{}</li>", escape_html(s)))
+            .collect::<String>(),
+        pair.why_friction
+            .iter()
+            .map(|s| format!("<li>{}</li>", escape_html(s)))
+            .collect::<String>()
+    ));
+
+    if is_pro {
+        // Bidirectional communication
+        html.push_str(&format!(
+            r#"<section class="card" style="margin-top:20px">
+  <h2>双向交流手册（精准区分说话方向）</h2>
+  <div class="comm-split">
+    <div class="comm-card">
+      <h3>{} 跟 {} 交流</h3>
+      <p><b>最有效说法：</b>{}</p>
+      <p><b>绝对别这么说：</b>{}</p>
+      <div class="sample-quote"><b>示范句：</b>{}</div>
+    </div>
+    <div class="comm-card">
+      <h3>{} 跟 {} 交流</h3>
+      <p><b>最有效说法：</b>{}</p>
+      <p><b>绝对别这么说：</b>{}</p>
+      <div class="sample-quote"><b>示范句：</b>{}</div>
+    </div>
+  </div>
+</section>
+
+<section class="card" style="margin-top:20px">
+  <h2>高频误解翻译对照表</h2>
+  <div class="mis-table">"#,
+            pair.left_to_right_comm.speaker,
+            pair.left_to_right_comm.listener,
+            escape_html(&pair.left_to_right_comm.effective),
+            escape_html(&pair.left_to_right_comm.avoid),
+            escape_html(&pair.left_to_right_comm.sample_line),
+            pair.right_to_left_comm.speaker,
+            pair.right_to_left_comm.listener,
+            escape_html(&pair.right_to_left_comm.effective),
+            escape_html(&pair.right_to_left_comm.avoid),
+            escape_html(&pair.right_to_left_comm.sample_line),
+        ));
+        for row in &pair.misunderstanding_pairs {
+            html.push_str(&format!(
+                r#"<div class="mis-row">
+  <div><small>本意</small><p>{}</p></div>
+  <div><small>对方容易误读成</small><p>{}</p></div>
+  <div><small>建议翻译成</small><p>{}</p></div>
+</div>"#,
+                escape_html(&row.actor_intent),
+                escape_html(&row.misread_as),
+                escape_html(&row.translation)
+            ));
+        }
+        html.push_str("</div></section>");
+
+        // Collaboration playbook
+        html.push_str(&format!(
+            r#"<section class="card" style="margin-top:20px">
+  <h2>职场与任务配合指南（分工 / 上下级 / 同事 / 合伙）</h2>
+  <div class="deep-grid">
+    <section><h3>最佳角色分工</h3><p>{}</p></section>
+    <section><h3>会议与同步纪律</h3><p>{}</p></section>
+    <section><h3>上下级配合（{left} 上级 / {right} 下属）</h3><p>{}</p></section>
+    <section><h3>平级协作与创业合伙边界</h3><p>{}</p></section>
+  </div>
+</section>"#,
+            escape_html(&pair.collaboration_guide.division_of_labor),
+            escape_html(&pair.collaboration_guide.meeting_rules),
+            escape_html(&pair.collaboration_guide.left_boss_right_report),
+            escape_html(&pair.collaboration_guide.peer_and_cofounder),
+        ));
+
+        // 5 Scenarios
+        html.push_str(r#"<section class="scenario-section"><header><p class="eyebrow">FIVE LIFE SCENARIOS</p><h2>五大真实场景专属相处法则</h2></header><div class="form-grid" style="margin-top:16px">"#);
+        for sc in &pair.scenarios {
+            html.push_str(&format!(
+                r#"<article class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+    <h3>{}</h3><span class="tier-pill tier-pro">场景适配 {} 分</span>
+  </div>
+  <p><b>关系火花：</b>{}</p>
+  <p><b>高频踩雷：</b>{}</p>
+  <ul>{}</ul>
+</article>"#,
+                sc.label,
+                sc.score,
+                escape_html(&sc.spark),
+                escape_html(&sc.trap),
+                sc.rules
+                    .iter()
+                    .map(|r| format!("<li>{}</li>", escape_html(r)))
+                    .collect::<String>()
+            ));
+        }
+        html.push_str("</div></section>");
+
+        // Conflict triggers + 4-step repair
+        html.push_str(&format!(
+            r#"<section class="repair-card">
+  <div>
+    <p class="eyebrow">CONFLICT REPAIR PROTOCOL</p>
+    <h2>四步专属冲突降级与修复脚本</h2>
+    <ul>{}</ul>
+    <h3 style="margin-top:16px">三大典型导火索预警</h3>
+    <ul>{}</ul>
+  </div>
+  <aside>
+    <h3>双方立刻可做的第一步</h3>
+    <p><b>{left} 先做：</b>{}</p>
+    <p style="margin-top:12px"><b>{right} 先做：</b>{}</p>
+  </aside>
+</section>"#,
+            pair.repair_protocol
+                .iter()
+                .map(|s| format!("<li>{}</li>", escape_html(s)))
+                .collect::<String>(),
+            pair.conflict_triggers
+                .iter()
+                .map(|s| format!("<li>{}</li>", escape_html(s)))
+                .collect::<String>(),
+            escape_html(&pair.left_first_step),
+            escape_html(&pair.right_first_step)
+        ));
+    } else {
+        html.push_str(&pro_lock_card(
+            FeatureGate::FullPairPlaybook,
+            &format!("/compatibility/{left}/{right}"),
+        ));
+    }
+
+    html.push_str("</main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_compare_page(left: Option<&str>, right: Option<&str>) -> String {
+    let l = left.unwrap_or("INTP");
+    let r = right.unwrap_or("INTJ");
+    let cmp = compare_types(l, r);
+    let mut html = shell_start(&format!("{l} vs {r} | 双型深度对比与易混辨析"), None);
+    html.push_str(r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">SIDE-BY-SIDE DISAMBIGUATION</p>
+  <h1>双型并排对比器 & 12 组易混辨析</h1>
+  <p>当你介于两个相近类型之间拿不准，或者想一眼看透两位伙伴的本质差别，从主导认知功能、决策链、高压反应与 5 道情景自检题快速辨别。</p>
+</section>
+<form class="filter-bar" method="get" action="/compare">
+  <select name="left">"#);
+    for k in PERSONALITY_KINDS {
+        let sel = if k == l { " selected" } else { "" };
+        html.push_str(&format!(
+            r#"<option value="{k}"{sel}>{k} · {}</option>"#,
+            profile_for(k).name
+        ));
+    }
+    html.push_str(r#"</select><span>VS</span><select name="right">"#);
+    for k in PERSONALITY_KINDS {
+        let sel = if k == r { " selected" } else { "" };
+        html.push_str(&format!(
+            r#"<option value="{k}"{sel}>{k} · {}</option>"#,
+            profile_for(k).name
+        ));
+    }
+    html.push_str(&format!(
+        r#"</select><button class="primary" type="submit">并排对比</button>
+  <a href="/compatibility/{l}/{r}" style="color:var(--teal-dark);font-weight:850">查看 {l} × {r} 关系指南 →</a>
+</form>
+
+<section class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <h2>{l}（{}） vs {r}（{}）</h2>
+    <span class="tier-pill {}">{} · {} 分</span>
+  </div>
+  <p>{}</p>
+  <div class="compare-table">"#,
+        escape_html(cmp.left.name),
+        escape_html(cmp.right.name),
+        cmp.harmony_tier.css_class(),
+        cmp.harmony_tier.badge(),
+        cmp.pair_score,
+        escape_html(&cmp.headline)
+    ));
+    for row in &cmp.rows {
+        html.push_str(&format!(
+            r#"<div class="compare-row"><b>{}</b><div><small style="color:var(--teal-dark);font-weight:900">{l}</small><p>{}</p></div><div><small style="color:var(--analyst);font-weight:900">{r}</small><p>{}</p></div></div>"#,
+            row.dimension,
+            escape_html(&row.left_text),
+            escape_html(&row.right_text)
+        ));
+    }
+    html.push_str(
+        r#"</div></section>
+<section class="card" style="margin-top:18px">
+  <h2>5 道可观察情景快速自检辨别</h2>
+  <div class="form-grid" style="margin-top:12px">"#,
+    );
+    for check in &cmp.self_checks {
+        html.push_str(&format!(
+            r#"<div class="trait-box"><h3>{}</h3><p>{}</p><p>{}</p></div>"#,
+            escape_html(check.scene),
+            escape_html(&check.left_signal),
+            escape_html(&check.right_signal)
+        ));
+    }
+    html.push_str(
+        r#"</div></section>
+<section class="card" style="margin-top:18px">
+  <h2>12 组高频易混类型快捷辨析</h2>
+  <div class="featured-pairs" style="margin-top:14px">"#,
+    );
+    for preset in CONFUSING_PRESETS {
+        html.push_str(&format!(
+            r#"<a href="/compare/{}/{}"><b>{}</b><span>{}</span><i>进入对比 →</i></a>"#,
+            preset.left,
+            preset.right,
+            preset.title,
+            escape_html(preset.hook)
+        ));
+    }
+    html.push_str("</div></section></main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_circle_page(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+    notice: Option<&str>,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let my_kind = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str())
+        .unwrap_or("INTP");
+    let contacts = snapshot
+        .map(|s| s.circle_contacts.as_slice())
+        .unwrap_or_default();
+
+    let mut html = shell_start("MBTI | 亲友与同事关系簿", Some(entitlement));
+    html.push_str(&format!(
+        r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">RELATIONSHIP CIRCLE · SQLITE</p>
+  <h1>亲友 / 同事关系簿</h1>
+  <p>记录伴侣、挚友、家人、上级与同事的 MBTI 类型，实时速查「我（{my_kind}）× TA」的协调度与沟通重点，并可一键导入团队动力学分析仪。</p>
+</section>"#
+    ));
+
+    if notice == Some("pro_limit") {
+        html.push_str(&format!(
+            r#"<div class="notice-banner warn">免费体验版关系簿最多保存 {FREE_CIRCLE_LIMIT} 位联系人，升级 Pro 可无限保存并一键导入团队分析。</div>"#
+        ));
+        html.push_str(&pro_lock_card(FeatureGate::CircleAndTeamTools, "/circle"));
+    } else if notice == Some("added") {
+        html.push_str(r#"<div class="notice-banner">✓ 联系人已写入本机 SQLite 关系簿。</div>"#);
+    }
+
+    html.push_str(r#"<div class="report-grid">
+<article class="card">
+  <h2>添加重要联系人</h2>
+  <form class="form-grid" method="post" action="/circle/add">
+    <div class="form-field"><label>姓名或昵称</label><input name="name" maxlength="24" required placeholder="例如：林总 / 小夏"></div>
+    <div class="form-row">
+      <div class="form-field"><label>关系标签</label><select name="relation_role">
+        <option value="partner">伴侣</option><option value="friend">挚友</option>
+        <option value="colleague">同事</option><option value="manager">上级</option>
+        <option value="report">下属</option><option value="family">家人</option>
+        <option value="study">学习搭档</option>
+      </select></div>
+      <div class="form-field"><label>对方 MBTI 类型</label><select name="kind">"#);
+    for k in PERSONALITY_KINDS {
+        html.push_str(&format!(
+            r#"<option value="{k}">{k} · {}</option>"#,
+            profile_for(k).name
+        ));
+    }
+    html.push_str(r#"</select></div></div>
+    <div class="form-field"><label>相处备注（可选）</label><input name="note" maxlength="120" placeholder="例如：项目架构搭档，喜欢书面同步"></div>
+    <button class="primary" type="submit">保存到关系簿</button>
+  </form>
+</article>
+<article class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+    <h2>我的关系圈（共 "#);
+    html.push_str(&format!(
+        r#"{} 人）</h2><a class="primary" href="/team?from_circle=1">一键导入团队分析仪 →</a></div>"#,
+        contacts.len()
+    ));
+    if contacts.is_empty() {
+        html.push_str("<p style=\"margin-top:12px\">还没有保存联系人。添加后即可在这里直接看到你与每个人的协调度徽章和沟通剧本。</p>");
+    } else {
+        html.push_str(r#"<div class="form-grid" style="margin-top:14px">"#);
+        for c in contacts {
+            let pair = analyze_pair(my_kind, &c.kind);
+            html.push_str(&format!(
+                r#"<div class="trait-box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <div><b>{}</b> · <span class="type-chip {}">{}</span> · <small>{}</small></div>
+    <span class="tier-pill {}">{} · {} 分</span>
+  </div>
+  <p style="margin-top:8px">{}</p>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
+    <a href="/compatibility/{my_kind}/{}" style="color:var(--teal-dark);font-weight:900">打开 {my_kind} × {} 完整相处指南 →</a>
+    <form method="post" action="/circle/delete" style="margin:0"><input type="hidden" name="contact_id" value="{}"><button type="submit">移除</button></form>
+  </div>
+</div>"#,
+                escape_html(&c.name),
+                role_class(&c.kind),
+                escape_html(&c.kind),
+                relation_role_label(&c.relation_role),
+                pair.harmony_tier.css_class(),
+                pair.harmony_tier.badge(),
+                pair.scores.overall,
+                escape_html(if c.note.is_empty() {
+                    &pair.left_first_step
+                } else {
+                    &c.note
+                }),
+                escape_html(&c.kind),
+                escape_html(&c.kind),
+                escape_html(&c.id)
+            ));
+        }
+        html.push_str("</div>");
+    }
+    if !is_pro {
+        html.push_str(&format!(
+            r#"<p style="margin-top:12px;font-size:12px">免费版上限 {FREE_CIRCLE_LIMIT} 人 · <a href="/pro" style="color:var(--teal-dark);font-weight:800">升级 Pro 解除限制</a></p>"#
+        ));
+    }
+    html.push_str("</article></div></main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_team_page(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+    selected_id: Option<&str>,
+    from_circle: bool,
+    preview_members: Option<&[TeamMember]>,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let teams = snapshot.map(|s| s.teams.as_slice()).unwrap_or_default();
+
+    let active_members: Vec<TeamMember> = if let Some(prev) = preview_members {
+        prev.to_vec()
+    } else if let Some(tid) = selected_id {
+        teams
+            .iter()
+            .find(|t| t.id == tid)
+            .map(|t| t.members.clone())
+            .unwrap_or_default()
+    } else if from_circle {
+        let mut list = Vec::new();
+        if let Some(snap) = snapshot {
+            if let Some(best) = &snap.best {
+                list.push(TeamMember {
+                    name: snap.active.display_name.clone(),
+                    role: "我自己".to_string(),
+                    kind: best.kind.clone(),
+                });
+            }
+            for c in snap.circle_contacts.iter().take(7) {
+                list.push(TeamMember {
+                    name: c.name.clone(),
+                    role: relation_role_label(&c.relation_role).to_string(),
+                    kind: c.kind.clone(),
+                });
+            }
+        }
+        list
+    } else if let Some(first) = teams.first() {
+        first.members.clone()
+    } else {
+        vec![
+            TeamMember {
+                name: "成员 1（架构）".into(),
+                role: "技术".into(),
+                kind: "INTJ".into(),
+            },
+            TeamMember {
+                name: "成员 2（增长）".into(),
+                role: "产品".into(),
+                kind: "ENTP".into(),
+            },
+            TeamMember {
+                name: "成员 3（体验）".into(),
+                role: "设计".into(),
+                kind: "INFJ".into(),
+            },
+            TeamMember {
+                name: "成员 4（交付）".into(),
+                role: "运营".into(),
+                kind: "ISTJ".into(),
+            },
+        ]
+    };
+
+    let mut html = shell_start("MBTI | 2–8 人团队动力学分析仪", Some(entitlement));
+    html.push_str(r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">TEAM DYNAMICS ANALYZER · 2–8 MEMBERS</p>
+  <h1>团队动力学与盲区分析仪</h1>
+  <p>自由组合 2–8 名项目、创业或家庭核心成员，立即透视四维结构、四大阵营比例、荣格八维覆盖热力、盲区预警与队内关键张力对。</p>
+</section>"#);
+
+    if !teams.is_empty() {
+        html.push_str(r#"<div class="badge-row" style="margin-bottom:14px"><span style="font-size:12px;font-weight:850;color:var(--muted)">已保存工作区：</span>"#);
+        for t in teams {
+            html.push_str(&format!(
+                r#"<a class="type-chip diplomats" href="/team?id={}">{}（{}人）</a>"#,
+                escape_html(&t.id),
+                escape_html(&t.name),
+                t.members.len()
+            ));
+        }
+        html.push_str("</div>");
+    }
+
+    if active_members.len() >= 2 {
+        let analysis = analyze_team(&active_members);
+        html.push_str(&format!(
+            r#"<section class="card wide">
+  <h2>实时团队诊断结果（{} 人）</h2>
+  <div class="bars">"#,
+            analysis.member_count
+        ));
+        for ax in &analysis.axes {
+            html.push_str(&format!(
+                r#"<div class="bar-block">
+  <div><b>{} ({}人 / {}%)</b><span>{} ({}人 / {}%)</span></div>
+  <i><u style="width:{}%"></u></i>
+</div>"#,
+                ax.left_label,
+                ax.left_count,
+                ax.left_percent,
+                ax.right_label,
+                ax.right_count,
+                ax.right_percent,
+                ax.left_percent.max(4)
+            ));
+        }
+        html.push_str("</div><div class=\"deep-grid\" style=\"margin-top:16px\"><section><h3>四大阵营分布</h3><ul>");
+        for r in &analysis.roles {
+            html.push_str(&format!(
+                "<li><b>{}</b>：{} 人（{}%）</li>",
+                r.label, r.count, r.percent
+            ));
+        }
+        html.push_str("</ul></section><section><h3>荣格八维覆盖热力</h3><ul>");
+        for f in &analysis.functions {
+            html.push_str(&format!(
+                "<li><b>{} · {}</b>：{}（{}）</li>",
+                f.code,
+                f.label,
+                f.status,
+                if f.carriers.is_empty() {
+                    "无主辅覆盖".to_string()
+                } else {
+                    f.carriers.join("、")
+                }
+            ));
+        }
+        html.push_str("</ul></section></div>");
+
+        if is_pro {
+            html.push_str(&format!(
+                r#"<div class="deep-grid" style="margin-top:14px">
+  <section><h3>团队结构优势</h3><ul>{}</ul></section>
+  <section><h3>盲区预警与补偿</h3><ul>{}</ul></section>
+</div>
+<div class="deep-grid" style="margin-top:14px">
+  <section><h3>队内高协同拍档</h3><ul>{}</ul></section>
+  <section><h3>需关注张力与翻译对</h3><ul>{}</ul></section>
+</div>
+<div class="quote-note"><p><b>会议建议：</b>{}</p><p style="margin-top:6px"><b>决策建议：</b>{}</p></div>
+<h3 style="margin-top:16px">成员最佳角色分工建议</h3><ul>{}</ul>"#,
+                analysis.strengths.iter().map(|s| format!("<li>{}</li>", escape_html(s))).collect::<String>(),
+                analysis.blindspots.iter().map(|s| format!("<li>{}</li>", escape_html(s))).collect::<String>(),
+                analysis.best_pairs.iter().map(|p| format!(
+                    r#"<li><a href="/compatibility/{}/{}" style="color:var(--teal-dark);font-weight:850">{}({}) × {}({})</a>：{} 分（{}）</li>"#,
+                    p.left_kind, p.right_kind, escape_html(&p.left_name), p.left_kind, escape_html(&p.right_name), p.right_kind, p.score, p.relation_label
+                )).collect::<String>(),
+                if analysis.tension_pairs.is_empty() {
+                    "<li>当前团队未检出高张力对立对，默认协同摩擦较低。</li>".to_string()
+                } else {
+                    analysis.tension_pairs.iter().map(|p| format!(
+                        r#"<li><a href="/compatibility/{}/{}" style="color:#9c3d24;font-weight:850">{}({}) × {}({})</a>：{} 分 · {}</li>"#,
+                        p.left_kind, p.right_kind, escape_html(&p.left_name), p.left_kind, escape_html(&p.right_name), p.right_kind, p.score, p.tier.badge()
+                    )).collect::<String>()
+                },
+                escape_html(&analysis.meeting_advice),
+                escape_html(&analysis.decision_advice),
+                analysis.division_advice.iter().map(|d| format!("<li>{}</li>", escape_html(d))).collect::<String>(),
+            ));
+        } else {
+            html.push_str(&pro_lock_card(FeatureGate::CircleAndTeamTools, "/team"));
+        }
+        html.push_str("</section>");
+    }
+
+    // Team builder form (2..8 members)
+    html.push_str(r#"<section class="card" style="margin-top:18px">
+  <h2>配置或保存团队成员（2–8 人）</h2>
+  <form class="form-grid" method="post" action="/team/analyze">
+    <div class="form-field"><label>团队工作区名称（保存时必填）</label><input name="team_name" maxlength="32" value="核心协作组"></div>"#);
+    for idx in 1..=8 {
+        let existing = active_members.get(idx - 1);
+        html.push_str(&format!(
+            r#"<div class="form-row">
+  <div class="form-field"><label>成员 {idx} 姓名</label><input name="member_name_{idx}" value="{}" placeholder="成员姓名（留空则忽略）"></div>
+  <div class="form-row">
+    <div class="form-field"><label>角色</label><input name="member_role_{idx}" value="{}" placeholder="岗位/角色"></div>
+    <div class="form-field"><label>MBTI 类型</label><select name="member_kind_{idx}"><option value="">— 不填 —</option>"#,
+            escape_html(existing.map(|m| m.name.as_str()).unwrap_or("")),
+            escape_html(existing.map(|m| m.role.as_str()).unwrap_or("")),
+        ));
+        for k in PERSONALITY_KINDS {
+            let sel = if existing.map(|m| m.kind.as_str()) == Some(k) {
+                " selected"
+            } else {
+                ""
+            };
+            html.push_str(&format!(r#"<option value="{k}"{sel}>{k}</option>"#));
+        }
+        html.push_str("</select></div></div></div>");
+    }
+    html.push_str(
+        r#"<div class="hero-actions">
+      <button class="primary" type="submit">即时生成团队动力学分析</button>
+      <button type="submit" formaction="/team/save">保存到本机 SQLite 工作区</button>
+      <a href="/team?from_circle=1">从关系簿自动带入</a>
+    </div>
+  </form>
+</section></main>"#,
+    );
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_journal_page(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+    kind_override: Option<&str>,
+    category_filter: Option<&str>,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let active_kind = kind_override
+        .filter(|k| valid_kind(k))
+        .or_else(|| {
+            snapshot
+                .and_then(|s| s.best.as_ref())
+                .map(|b| b.kind.as_str())
+        })
+        .unwrap_or("INTP");
+    let tasks = growth_tasks_for(active_kind);
+    let done_set: HashSet<String> = snapshot
+        .map(|s| {
+            s.growth_checkins
+                .iter()
+                .filter(|c| c.kind == active_kind && c.completed)
+                .map(|c| c.task_id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let done_count = tasks
+        .iter()
+        .filter(|t| done_set.contains(t.task_id))
+        .count();
+    let pct = (done_count * 100) / tasks.len().max(1);
+
+    let mut html = shell_start(
+        &format!("{active_kind} 30/90 天成长打卡与观察日记"),
+        Some(entitlement),
+    );
+    html.push_str(&format!(
+        r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">30 / 90 DAY GROWTH JOURNAL · SQLITE</p>
+  <h1>{active_kind} 专属成长打卡与观察日记</h1>
+  <p>完成度：<b>{done_count} / {}（{pct}%）</b>。把抽象的人格建议拆成 15 项可勾选微实验，并记录你的高能与消耗观察日记。</p>
+  <form class="filter-bar" method="get" action="/journal" style="margin-top:14px">
+    <label style="font-size:13px;font-weight:850">切换人格任务清单：</label>
+    <select name="kind">"#,
+        tasks.len()
+    ));
+    for k in PERSONALITY_KINDS {
+        let sel = if k == active_kind { " selected" } else { "" };
+        html.push_str(&format!(
+            r#"<option value="{k}"{sel}>{k} · {}</option>"#,
+            profile_for(k).name
+        ));
+    }
+    html.push_str(r#"</select><button type="submit">切换清单</button></form></section>"#);
+
+    if !is_pro {
+        html.push_str(&pro_lock_card(FeatureGate::GrowthJournal, "/journal"));
+    }
+
+    html.push_str(r#"<div class="report-grid"><article class="card"><h2>30 天微实验与 90 天里程碑</h2><div class="checkin-list">"#);
+    for task in tasks {
+        let checked = done_set.contains(task.task_id);
+        html.push_str(&format!(
+            r#"<div class="checkin-item{}">
+  <span class="tier-pill {}">{}</span>
+  <div><b>{}</b><small>{} · {}</small></div>
+  <form method="post" action="/journal/checkin" style="margin:0">
+    <input type="hidden" name="kind" value="{active_kind}">
+    <input type="hidden" name="task_id" value="{}">
+    <input type="hidden" name="completed" value="{}">
+    <button class="{}" type="submit">{}</button>
+  </form>
+</div>"#,
+            if checked { " done" } else { "" },
+            if task.horizon == "90天" {
+                "tier-translate"
+            } else {
+                "tier-smooth"
+            },
+            task.horizon,
+            escape_html(task.title),
+            escape_html(task.phase_label),
+            escape_html(task.detail),
+            task.task_id,
+            if checked { "0" } else { "1" },
+            if checked { "" } else { "primary" },
+            if checked { "✓ 已完成" } else { "打卡" }
+        ));
+    }
+    html.push_str("</div></article>");
+
+    // Observation Notes
+    html.push_str(r#"<article class="card"><h2>能量与行为观察日记</h2>
+<form class="form-grid" method="post" action="/journal/note">
+  <div class="form-row">
+    <div class="form-field"><label>生活领域</label><select name="category">
+      <option value="career">职业与工作</option><option value="learning">学习与知识</option>
+      <option value="love">爱情与亲密</option><option value="life">生活与恢复</option>
+      <option value="friendship">交友与社交</option><option value="growth">个人成长</option>
+    </select></div>
+    <div class="form-field"><label>当时能量状态</label><select name="energy_level">
+      <option value="high">高能充能</option><option value="steady" selected>平稳如常</option><option value="drained">明显消耗</option>
+    </select></div>
+  </div>
+  <div class="form-field"><label>场景标题</label><input name="title" maxlength="60" required placeholder="例如：跨部门需求评审会"></div>
+  <div class="form-field"><label>事实与自我觉察</label><textarea name="body" required placeholder="记录发生了什么、是什么让你充能或消耗、下次可微调的一个动作…"></textarea></div>
+  <button class="primary" type="submit">保存观察日记</button>
+</form>
+<div class="badge-row" style="margin:18px 0 10px">
+  <a class="type-chip" href="/journal">全部记录</a>
+  <a class="type-chip" href="/journal?category=career">职业</a>
+  <a class="type-chip" href="/journal?category=learning">学习</a>
+  <a class="type-chip" href="/journal?category=love">爱情</a>
+  <a class="type-chip" href="/journal?category=life">生活</a>
+  <a class="type-chip" href="/journal?category=growth">成长</a>
+</div>
+<div class="form-grid">"#);
+
+    let notes = snapshot
+        .map(|s| s.growth_notes.as_slice())
+        .unwrap_or_default();
+    let filtered: Vec<_> = notes
+        .iter()
+        .filter(|n| {
+            category_filter
+                .map(|c| c.is_empty() || n.category == c)
+                .unwrap_or(true)
+        })
+        .collect();
+    if filtered.is_empty() {
+        html.push_str("<p>暂无观察日记。随手记下你的高能与消耗时刻，30 天后你将拥有一份最精准的个人使用说明书。</p>");
+    } else {
+        for note in filtered {
+            html.push_str(&format!(
+                r#"<div class="trait-box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <b>{}</b>
+    <span class="tier-pill {}">{} · {}</span>
+  </div>
+  <p>{}</p>
+  <form method="post" action="/journal/delete-note" style="margin-top:8px"><input type="hidden" name="note_id" value="{}"><button type="submit">删除</button></form>
+</div>"#,
+                escape_html(&note.title),
+                if note.energy_level == "high" {
+                    "tier-high"
+                } else if note.energy_level == "drained" {
+                    "tier-tension"
+                } else {
+                    "tier-smooth"
+                },
+                topic_label(&note.category),
+                energy_level_label(&note.energy_level),
+                escape_html(&note.body),
+                escape_html(&note.id)
+            ));
+        }
+    }
+    html.push_str("</div></article></div></main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_services_page(
+    active: Option<&str>,
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let my_kind = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str())
+        .unwrap_or("INTP");
+    let mut html = shell_start("MBTI | 工具与个人发展工作室", Some(entitlement));
+    html.push_str(&format!(
+        r#"<main class="content-page">
+<section class="services-hero">
+  <div>
+    <p class="eyebrow">PERSONAL DEVELOPMENT STUDIO</p>
+    <h1>把人格洞察变成真实世界里的行动杠杆</h1>
+    <p>围绕当前档案（{my_kind}）一站直达 84+ 细分职业库、30/90 天成长打卡日记、亲友关系簿、团队动力学分析与六大定制专栏。</p>
+    <div class="hero-actions">
+      <a class="primary" href="/journal?kind={my_kind}">打开 30/90 天打卡日记</a>
+      <a href="/careers?kind={my_kind}">浏览 {my_kind} 适配职业</a>
+      <a href="/pro">查看 Pro 权益</a>
+    </div>
+  </div>
+  <aside>
+    <span>CURRENT PROFILE</span>
+    <strong>{my_kind}</strong>
+    <p>{}</p>
+  </aside>
+</section>
+<nav class="service-tabs">
+  <a href="/services">全部路线</a>
+  <a href="/services/career">职业工作</a>
+  <a href="/services/learning">学习方法</a>
+  <a href="/services/love">爱情亲密</a>
+  <a href="/services/life">生活恢复</a>
+  <a href="/services/friendship">交友社交</a>
+  <a href="/services/growth">个人成长</a>
+</nav>"#,
+        escape_html(profile_for(my_kind).tagline)
+    ));
+
+    let domains: Vec<TopicDomain> = if let Some(d) = active.and_then(TopicDomain::parse) {
+        vec![d]
+    } else {
+        TopicDomain::ALL.to_vec()
+    };
+    html.push_str(r#"<section class="service-detail"><div>"#);
+    for d in domains {
+        let tc = topic_content(my_kind, d);
+        html.push_str(&format!(
+            r#"<article>
+  <span>{} · {}</span>
+  <h3>{}</h3>
+  <p>{}</p>
+  <a href="/type/{my_kind}/{}">进入 {my_kind} 完整 6 节专栏 →</a>
+</article>"#,
+            d.icon(),
+            my_kind,
+            d.label(),
+            escape_html(tc.lead),
+            d.slug()
+        ));
+    }
+    html.push_str("</div></section></main>");
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_theory_page() -> String {
+    let mut html = shell_start("MBTI | 四维理论、N/P 辨析与荣格八维百科", None);
+    html.push_str(r#"<main class="content-page">
+<section class="editorial-hero theory-hero">
+  <div>
+    <p class="eyebrow">THEORY & METHODOLOGY</p>
+    <h1>理解四维偏好、20 项子维度与荣格八维</h1>
+    <p>MBTI 与荣格认知功能不是用来给人贴死板标签的工具，而是帮助你识别能量流向、信息入口、决策逻辑与高压失衡模式的精密地图。</p>
+  </div>
+  <div class="theory-compass"><span>E / I</span><span>S / N</span><span>T / F</span><span>J / P</span></div>
+</section>
+<section class="theory-grid">
+  <article><b>E / I</b><h2>能量流向（外向 vs 内向）</h2><p>反映注意力与恢复能量的自然朝向。拆分为 5 项子维度：社交启动、思维出口、连接半径、恢复来源与协作节奏。</p></article>
+  <article><b>S / N</b><h2>信息入口（实感 vs 直觉）</h2><p>S 优先核对可观察事实、具体经验与落地步骤；N 优先捕捉隐含规律、跨界联想与长期演化趋势。</p></article>
+  <article><b>T / F</b><h2>决策准则（思考 vs 情感）</h2><p>T 倾向优先检查逻辑一致、客观原则与系统效率；F 倾向优先评估价值底线、关系影响与个体真实处境。</p></article>
+  <article><b>J / P</b><h2>行动节奏（判断 vs 知觉）</h2><p>J 喜欢提前规划、明确边界与及早定案闭环；P 偏好保留弹性、动态试探并在真实变化中即时调整。</p></article>
+</section>
+<section class="np-explainer">
+  <div><p class="eyebrow">MOST CONFUSED DISTINCTION</p><h2>直觉 N 与知觉 P 的本质区别</h2></div>
+  <article><h3>直觉 N（信息获取镜头）</h3><p>属于 S/N 维度，回答「你首先看到什么」。N 型大脑习惯把碎片压缩成模式、概念与未来趋势，与是否守时或爱做计划无关。</p></article>
+  <article><h3>知觉 P（外部行动节奏）</h3><p>属于 J/P 维度，回答「你如何组织生活与决策收口」。P 型大脑希望在截止前保留探索空间与调整余地。</p></article>
+  <blockquote>一句话记住：N 是看世界的望远镜，P 是行动时的灵活方向盘。NJ 可以极具直觉洞察又极其自律规划；SP 可以极其务实落地又热爱即兴应变。</blockquote>
+</section>
+<section class="card" style="margin-top:24px">
+  <h2>荣格八维认知功能、阴影栈与 Loop / Grip</h2>
+  <div class="deep-grid">
+    <section><h3>意识主栈（1–4 位）</h3><p>1 主导功能（最自然高能）、2 辅助功能（平衡校准）、3 第三功能（中后期舒展）、4 劣势功能（压力薄弱区与成长突破口）。</p></section>
+    <section><h3>阴影栈（5–8 位）</h3><p>5 对立面、6 批评父母、7 盲点/骗子、8 魔鬼功能，常在过度防御或极端透支时以无意识方式浮现。</p></section>
+    <section><h3>Loop 内耗循环（1-3 跳过 2）</h3><p>压力下跳过健康的辅助功能，陷入第一与第三功能的封闭自我强化，破局关键在于主动重启第二辅助功能。</p></section>
+    <section><h3>Grip 高压抓握（第 4 功能接管）</h3><p>长期超载耗尽主栈能量后，最不熟练的劣势功能反常接管行为，表现出与平时截然相反的失控反应，需先身体降温恢复。</p></section>
+  </div>
+</section></main>"#);
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_pro_page(entitlement: &EntitlementSnapshot) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let mut html = shell_start("MBTI Pro | 专业版商业权益中心", Some(entitlement));
+    html.push_str(&format!(
+        r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">MBTI PRO COMMERCIAL SUITE</p>
+  <h1>MBTI Pro 专业版权益中心</h1>
+  <p>当前状态：<span class="tier-pill {}">{}</span>（来源：{} · 提供者：{}）</p>
+</section>
+<section class="card">
+  <h2>本地体验与双视角验证开关</h2>
+  <p>为便于上架前全功能体验与 Free/Pro 门禁验收，你可在此一键切换「免费体验视角」与「Pro 专业版完整视角」。正式发版时接入 Apple StoreKit 2、Google Play Billing 或 Web 验单回调写入 SQLite <code>entitlement_state</code> 即可完成商业收款闭环。</p>
+  <div class="hero-actions" style="margin-top:12px">
+    <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="pro"><button class="{}" type="submit">切换为 Pro 完整视角</button></form>
+    <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="free"><button class="{}" type="submit">切换为 Free 免费体验视角</button></form>
+    <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="reset"><button type="submit">恢复环境变量默认策略</button></form>
+  </div>
+</section>
+<section class="plan-grid">"#,
+        if is_pro { "tier-pro" } else { "tier-free" },
+        entitlement.tier.label(),
+        escape_html(&entitlement.source),
+        escape_html(&entitlement.provider),
+        if is_pro { "primary" } else { "" },
+        if !is_pro { "primary" } else { "" },
+    ));
+
+    for plan in commercial_plans() {
+        let hi = if plan.code == "pro_lifetime" {
+            " highlight"
+        } else {
+            ""
+        };
+        html.push_str(&format!(
+            r#"<article class="plan-card{hi}">
+  <span class="tier-pill tier-pro">{}</span>
+  <h3>{}</h3>
+  <div class="plan-price">{} <small style="font-size:13px;color:var(--muted)">{}</small></div>
+  <p>{}</p>
+  <ul>{}</ul>
+</article>"#,
+            escape_html(plan.badge),
+            escape_html(plan.name),
+            escape_html(plan.price_display),
+            escape_html(plan.billing_note),
+            escape_html(plan.summary),
+            plan.highlights
+                .iter()
+                .map(|h| format!("<li>{}</li>", escape_html(h)))
+                .collect::<String>()
+        ));
+    }
+
+    html.push_str(r#"</section>
+<section class="card">
+  <h2>Free 免费体验 vs Pro 专业版完整权益对照</h2>
+  <div class="compare-table">
+    <div class="compare-row"><b>测评深度</b><p>免费：40 题核心探索 + 基础四维</p><p>Pro：80 / 120 / 200 题递进校准 + 10 万+ 无限持续探索</p></div>
+    <div class="compare-row"><b>报告深度</b><p>免费：核心画像、4 维、4 项子维度预览</p><p>Pro：全 20 项子维度（含反偏好）、荣格八维雷达与 5–8 阴影、Loop/Grip 脱困</p></div>
+    <div class="compare-row"><b>内容专栏与职业</b><p>免费：16 型总览、96 专栏前 2 节预览、84+ 职业列表</p><p>Pro：全 96 专题 576 节完整实操剧本、84+ 职业完整说明书与求职面试避坑</p></div>
+    <div class="compare-row"><b>关系与团队</b><p>免费：基础协调度与总分、关系簿限 2 人</p><p>Pro：256 组双向交流/误解翻译/职场配合/5 场景/修复脚本、无限关系簿与 2–8 人团队分析</p></div>
+    <div class="compare-row"><b>成长与导出</b><p>免费：多档案管理与 JSON 备份</p><p>Pro：30/90 天打卡日记、22 章零缺字 PDF/Word 报告与 1080×1920 高清 SVG 名片</p></div>
+  </div>
+</section></main>"#);
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_pro_gate_page(gate: FeatureGate, entitlement: &EntitlementSnapshot) -> String {
+    let mut html = shell_start(
+        &format!("Pro 权益解锁 | {}", gate.title()),
+        Some(entitlement),
+    );
+    html.push_str(r#"<main class="content-page"><section class="content-intro"><p class="eyebrow">PRO FEATURE PREVIEW</p><h1>此深度功能属于 MBTI Pro 专业版</h1></section>"#);
+    html.push_str(&pro_lock_card(gate, "/pro"));
+    html.push_str(r#"<p style="margin-top:16px"><a href="/" style="color:var(--teal-dark);font-weight:850">← 返回首页继续免费体验 40 题与图鉴</a></p></main>"#);
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_privacy_page() -> String {
+    let mut html = shell_start("MBTI | 隐私政策、离线数据主权与科学边界", None);
+    html.push_str(r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">PRIVACY & SCIENTIFIC BOUNDARIES</p>
+  <h1>隐私政策、数据主权与科学使用边界</h1>
+  <p>面向公开应用商店与桌面分发的透明合规说明。</p>
+</section>
+<section class="report-grid">
+  <article class="card">
+    <h2>1. 离线优先与零追踪隐私承诺</h2>
+    <ul>
+      <li>你的所有测评答卷、个人档案、亲友关系簿、团队成员、成长打卡与观察日记默认 100% 存储在本机 SQLite 数据库中，不强制注册云账号，不向任何第三方广告商上传个人心理数据。</li>
+      <li>应用内不植入第三方行为埋点 SDK 或跨站追踪器；你可随时在「档案管理」页面导出全量明文 JSON 备份，或随时删除档案彻底清除本地数据。</li>
+      <li>如你主动在移动端导出 PDF/Word/SVG/JSON 文件，系统仅调用操作系统标准分享面板交由你本人决定保存或发送去向。</li>
+    </ul>
+  </article>
+  <article class="card">
+    <h2>2. 心理测量方法论与科学使用边界</h2>
+    <ul>
+      <li>MBTI 四维、20 项子维度、荣格八维与跨场景稳态 -A/-T 用于个人自我觉察、职业路径探索、学习策略调整与人际沟通翻译。</li>
+      <li>本应用任何测评结果与建议均不构成临床心理诊断、精神医学评估、法律意见、医疗建议、投资财务建议，也不得作为企业招聘淘汰的单一硬性标准。</li>
+      <li>名人与作品角色分析仅作公开风格理解参考，不代表本人或版权方官方认证；关系协调度反映默认认知翻译成本与互补潜力，不预测任何现实关系成败。</li>
+    </ul>
+  </article>
+  <article class="card wide">
+    <h2>3. 开源字体与第三方许可说明</h2>
+    <p>本应用导出的 PDF 与 Word（DOCX）报告内嵌基于开源 SIL Open Font License 1.1 发布的 Noto Sans SC 中文字体裁剪子集，确保跨平台打开不缺字、不乱码。</p>
+  </article>
+</section></main>"#);
+    html.push_str(shell_end());
+    html
+}

@@ -174,7 +174,9 @@ class MainActivity : Activity() {
                 connection.inputStream.use { input -> target.outputStream().use(input::copyTo) }
                 val uri = FileProvider.getUriForFile(this, "$packageName.files", target)
                 val share = Intent(Intent.ACTION_SEND).apply {
-                    type = connection.contentType ?: "application/octet-stream"
+                    type = connection.contentType?.substringBefore(';')?.trim()
+                        ?.ifEmpty { "application/octet-stream" }
+                        ?: "application/octet-stream"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }

@@ -1,4 +1,26 @@
-use super::*;
+pub use crate::app_css::CSS;
+
+use crate::account_store::{AccountSnapshot, TeamMember};
+use crate::assessment::{
+    continuous_questions, normalize_question_count, staged_questions_for_count, ResultModel,
+    StagedQuestion, CONTINUOUS_BASE_COUNT, CONTINUOUS_BATCH_SIZE,
+};
+use crate::content::{
+    all_careers, analyze_pair, analyze_team, career_fit_for_type, career_profile_for,
+    category_label, compare_types, energy_level_label, filter_careers, growth_tasks_for,
+    profile_for, ranked_compatibility_groups, recommended_careers_for, relation_role_label,
+    role_class, topic_content, topic_label, valid_kind, CareerEntry, TopicDomain,
+    CAREER_CATEGORIES, CONFUSING_PRESETS, PERSONALITY_KINDS,
+};
+use crate::entitlement::{
+    commercial_plans, EntitlementSnapshot, FeatureGate, PlanTier, FREE_CIRCLE_LIMIT,
+};
+use crate::export::escape_html;
+use crate::ui_charts::{
+    avatar_url, render_cognitive_svg, render_history_trend_svg, render_scale, snapshot_draft_json,
+    snapshot_profile_json,
+};
+use std::collections::{HashMap, HashSet};
 
 struct AppPane {
     label: String,
@@ -19,7 +41,7 @@ fn app_start(title: &str) -> String {
         r#"<!doctype html><html lang="zh-CN" class="app-native"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>{}</title><link rel="stylesheet" href="/assets/app-native.css"></head><body>
-<header class="native-topbar"><a href="/" class="native-brand"><img src="/assets/mbti-icon.svg" alt=""><span><b>MBTI</b><small>人格探索</small></span></a><a href="/accounts" class="native-account-entry" aria-label="切换用户档案">◎</a></header>"#,
+<header class="native-topbar"><a href="/" class="native-brand"><img src="/assets/mbti-icon.svg" alt=""><span><b>MBTI</b><small>专业人格探索</small></span></a><a href="/accounts" class="native-account-entry" aria-label="切换用户档案">◎</a></header>"#,
         escape_html(title)
     )
 }
@@ -155,8 +177,7 @@ fn render_page(
         html.push_str(r#"<nav class="native-pager" aria-label="内容分页">"#);
         for (index, pane) in panes.iter().enumerate() {
             html.push_str(&format!(
-                r#"<button type="button" data-native-page="{}">{}</button>"#,
-                index,
+                r#"<button type="button" data-native-page="{index}">{}</button>"#,
                 escape_html(&pane.label)
             ));
         }
@@ -165,8 +186,7 @@ fn render_page(
     html.push_str(r#"<div class="native-deck">"#);
     for (index, pane) in panes.iter().enumerate() {
         html.push_str(&format!(
-            r#"<section class="native-window" data-native-pane="{}"{}>{}</section>"#,
-            index,
+            r#"<section class="native-window" data-native-pane="{index}"{}>{}</section>"#,
             if index == 0 { "" } else { " hidden" },
             pane.body
         ));
@@ -174,28 +194,6 @@ fn render_page(
     html.push_str("</div></main>");
     html.push_str(&app_tabs(active));
     html.push_str(app_end());
-    html
-}
-
-fn app_list(items: &[&str]) -> String {
-    let mut html = "<ul class=\"native-list\">".to_string();
-    for item in items {
-        html.push_str(&format!("<li>{}</li>", escape_html(item)));
-    }
-    html.push_str("</ul>");
-    html
-}
-
-fn app_text_list<I, S>(items: I) -> String
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut html = "<ul class=\"native-list\">".to_string();
-    for item in items {
-        html.push_str(&format!("<li>{}</li>", escape_html(item.as_ref())));
-    }
-    html.push_str("</ul>");
     html
 }
 
@@ -208,177 +206,74 @@ fn app_heading(kicker: &str, title: &str, body: &str) -> String {
     )
 }
 
-fn avatar_meta(kind: &str) -> (&'static str, &'static str) {
-    match kind {
-        "INTJ" => (
-            "战略鹰",
-            "高空观察、校准方向，以蓝图与罗盘表达长期系统思考。",
-        ),
-        "INTP" => (
-            "夜航猫头鹰",
-            "安静观察并追问原理，用模型、笔记与实验拆解复杂问题。",
-        ),
-        "ENTJ" => (
-            "统帅狮",
-            "明确目标、配置资源，以稳定姿态推动团队向结果前进。",
-        ),
-        "ENTP" => ("灵巧狐", "快速重组想法，把辩论、原型与意外联结变成新路径。"),
-        "INFJ" => ("提灯月蛾", "在安静洞察中照亮方向，以温和边界守护长期意义。"),
-        "INFP" => (
-            "花枝鹿",
-            "保存真实价值与想象空间，用创作表达柔韧而坚定的内心。",
-        ),
-        "ENFJ" => (
-            "导师狼",
-            "敏锐感受群体需要，以有组织的鼓励帮助他人共同成长。",
-        ),
-        "ENFP" => (
-            "灵感寻回犬",
-            "捕捉新鲜可能并热情连接人，让好奇心带动真实行动。",
-        ),
-        "ISTJ" => (
-            "钟表河狸",
-            "木质与黄铜构成的可靠工匠，以规则、证据和复核守住质量。",
-        ),
-        "ISFJ" => ("守护象", "记住细节、提供具体照料，在稳定陪伴中建立安全感。"),
-        "ESTJ" => (
-            "执行犀牛",
-            "把标准变成清单与责任，以直接可靠的节奏完成组织目标。",
-        ),
-        "ESFJ" => (
-            "暖流鲸",
-            "感知群体需要并照顾每位成员，让善意通过周到安排真正落地。",
-        ),
-        "ISTP" => ("雪豹技师", "冷静读取现场反馈，用精确工具快速解决真实问题。"),
-        "ISFP" => (
-            "三花猫匠",
-            "尊重当下感受与个人审美，以细腻手艺表达真实自我。",
-        ),
-        "ESTP" => (
-            "捷行猎豹",
-            "即时判断机会与风险，在行动中校准并赢得真实反馈。",
-        ),
-        "ESFP" => ("舞台孔雀", "用表现力、温度和感官活力邀请每个人进入此刻。"),
-        _ => (
-            "人格化身",
-            "以动作、装束、装备与表情呈现这一类型的认知节奏。",
-        ),
-    }
-}
-
-fn avatar_url(kind: &str) -> String {
-    format!(
-        "/assets/personality-avatars/{}.webp",
-        kind.to_ascii_lowercase()
-    )
-}
-
 fn avatar_image(kind: &str, class_name: &str) -> String {
-    let (name, _) = avatar_meta(kind);
+    let p = profile_for(kind);
     format!(
-        r#"<img class="{}" src="{}" alt="{} · {}" loading="lazy" decoding="async">"#,
-        class_name,
+        r#"<img class="{class_name}" src="{}" alt="{} · {}" loading="lazy" decoding="async">"#,
         avatar_url(kind),
         escape_html(kind),
-        escape_html(name),
+        escape_html(p.avatar_name),
     )
 }
 
-fn snapshot_profile_json(snapshot: Option<&AccountSnapshot>) -> String {
-    let Some(snapshot) = snapshot else {
-        return "{}".to_string();
-    };
-    let Some(best) = &snapshot.best else {
-        return "{}".to_string();
-    };
-    let active_draft = snapshot
-        .drafts
-        .iter()
-        .filter(|draft| {
-            draft.question_count > best.question_count
-                && QUESTION_COUNT_OPTIONS.contains(&draft.question_count)
-        })
-        .min_by_key(|draft| draft.question_count);
-    let (draft_count, draft_step, draft_answered_count) = active_draft
-        .map(|draft| (draft.question_count, draft.step, draft.answers.len()))
-        .unwrap_or_default();
-    let answers = best
-        .answers
-        .iter()
-        .map(|(key, value)| format!("{}:{}", escape_javascript_string(key), value))
-        .collect::<Vec<_>>()
-        .join(",");
-    let history = snapshot
-        .assessments
-        .iter()
-        .map(|item| {
-            format!(
-                "{{reportPath:{},kind:{},name:{},confidence:{},completedCount:{},completedAt:{}}}",
-                escape_javascript_string(&format!("/report/{}", item.report_id)),
-                escape_javascript_string(&item.kind),
-                escape_javascript_string(profile_for(&item.kind).name),
-                item.confidence,
-                item.question_count,
-                item.completed_at.saturating_mul(1000),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+fn native_pro_lock(gate: FeatureGate, next_path: &str) -> String {
     format!(
-        "{{version:2,accountId:{},accountName:{},kind:{},name:{},confidence:{},completedCount:{},draftCount:{},draftStep:{},draftAnsweredCount:{},answers:{{{}}},reportPath:{},history:[{}]}}",
-        escape_javascript_string(&snapshot.active.id),
-        escape_javascript_string(&snapshot.active.display_name),
-        escape_javascript_string(&best.kind),
-        escape_javascript_string(profile_for(&best.kind).name),
-        best.confidence,
-        best.question_count,
-        draft_count,
-        draft_step,
-        draft_answered_count,
-        answers,
-        escape_javascript_string(&format!("/report/{}", best.report_id)),
-        history,
+        r#"<div class="native-lock-card">
+  <span class="native-badge tier-free">Pro 专业版解锁</span>
+  <b style="margin-top:6px">{}</b>
+  <p>{}</p>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <a class="native-primary" style="margin:0;flex:1" href="/pro">查看 Pro 权益</a>
+    <form method="post" action="/pro/mode" style="margin:0;flex:1">
+      <input type="hidden" name="tier" value="pro">
+      <input type="hidden" name="next" value="{}">
+      <button class="native-secondary" style="width:100%" type="submit">切到 Pro 视角</button>
+    </form>
+  </div>
+</div>"#,
+        escape_html(gate.title()),
+        escape_html(gate.summary()),
+        escape_html(next_path)
     )
 }
 
-fn snapshot_draft_json(snapshot: Option<&AccountSnapshot>, question_count: usize) -> String {
-    let Some(draft) = snapshot.and_then(|value| {
-        value
-            .drafts
-            .iter()
-            .find(|draft| draft.question_count == question_count)
-    }) else {
-        return "{}".to_string();
-    };
-    let answers = draft
-        .answers
-        .iter()
-        .map(|(key, value)| format!("{}:{}", escape_javascript_string(key), value))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("{{step:{},answers:{{{}}}}}", draft.step, answers)
-}
-
-pub(super) fn render_home_page(snapshot: Option<&AccountSnapshot>) -> String {
+// ==================== Home ====================
+pub fn render_home_page(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
     let options = [
         (40, "核心探索", "约 6 分钟", "四维核心偏好"),
-        (80, "稳定复核", "约 12 分钟", "增加跨场景验证"),
-        (120, "深度辨析", "约 18 分钟", "增加边界辨析"),
-        (200, "完整校准", "约 30 分钟", "压力与反向校验"),
+        (80, "稳定复核", "约 12 分钟", "跨场景与 20 子维度"),
+        (120, "深度辨析", "约 18 分钟", "边界与八维校准"),
+        (200, "完整校准", "约 30 分钟", "反向校准与持续入口"),
     ];
     let continuous_card = snapshot
         .and_then(|value| value.best.as_ref())
         .filter(|best| best.question_count >= CONTINUOUS_BASE_COUNT)
         .map(|_| r#"<a id="native-continuous-card" class="native-continuous-card" href="/test?continuous=1" hidden><small>CONTINUOUS DISCOVERY</small><strong>∞</strong><div><b>持续探索</b><span>每完成一组新情境，立即更新人格画像。</span><em><strong id="native-continuous-count"></strong> 道已完成 · 题库持续更新中</em></div><i>继续 →</i></a>"#)
         .unwrap_or_default();
-    let mut body = r#"<div id="native-guest-home" class="native-home-state"><div class="native-home-hero"><small>今日探索</small><h1>更了解自己，<br>也更从容地理解他人。</h1><p>四层递进测评 · 7 点量表 · 完整报告</p></div><div class="native-home-title"><b>选择测评深度</b><a href="/history">测评记录 →</a></div><div class="native-depth-list">"#.to_string();
+
+    let mut body = format!(
+        r#"<div id="native-guest-home" class="native-home-state"><div class="native-home-hero"><small>今日探索 · {}</small><h1>更了解自己，<br>也更从容地理解他人。</h1><p>四层递进测评 · 20 子维度 · 84+ 职业 · 256 关系</p></div><div class="native-home-title"><b>选择测评深度</b><a href="/history">测评记录 →</a></div><div class="native-depth-list">"#,
+        if is_pro {
+            "Pro 专业版"
+        } else {
+            "免费体验"
+        }
+    );
     for (count, name, duration, summary) in options {
+        let pro_tag = if count > 40 && !is_pro {
+            "Pro →"
+        } else {
+            "→"
+        };
         body.push_str(&format!(
-            r#"<a href="/test?questions={}" aria-label="{} {}"><strong>{}</strong><span><b>{}</b><small>{} · {}</small></span><i>→</i></a>"#,
-            count, count, name, count, name, duration, summary
+            r#"<a href="/test?questions={count}" aria-label="{count} {name}"><strong>{count}</strong><span><b>{name}</b><small>{duration} · {summary}</small></span><i>{pro_tag}</i></a>"#
         ));
     }
-    body.push_str(&r#"</div></div>
+    body.push_str(&r#"</div><div class="native-tools-strip"><a href="/careers">职业库</a><a href="/circle">关系簿</a><a href="/team">团队分析</a><a href="/journal">成长打卡</a></div></div>
 <div id="native-member-home" class="native-member-home" hidden>
   <a class="native-active-account" href="/accounts"><span>当前档案</span><b id="native-account-name"></b><i>切换 ›</i></a>
   <div class="native-member-card"><a id="native-member-avatar-link" class="native-member-avatar-link" href="/history" aria-label="查看人格报告"><img id="native-member-avatar" src="" alt=""></a><div><small>我的人格</small><strong id="native-member-kind"></strong><b id="native-member-name"></b><span><i id="native-member-confidence"></i> 倾向清晰度 · <i id="native-member-count"></i> 题</span></div><a id="native-member-report" href="/history">查看报告 →</a></div>
@@ -405,27 +300,41 @@ document.getElementById('native-member-report').href=overviewPath;document.getEl
 const next=[40,80,120,200].find(count=>count>completed);
 const draftCount=Number(profile.draftCount)||0;const hasDraft=draftCount>completed;
 if(hasDraft)document.getElementById('native-member-path-title').textContent='继续未完成测评';
-if(completed>=200){document.getElementById('native-member-path-title').textContent=completed>200?'持续探索进行中':'完整测评已完成';member.classList.add('complete');const card=document.getElementById('native-continuous-card');card.hidden=false;document.getElementById('native-continuous-count').textContent=completed;}
+if(completed>=200){document.getElementById('native-member-path-title').textContent=completed>200?'持续探索进行中':'完整测评已完成';member.classList.add('complete');const card=document.getElementById('native-continuous-card');if(card){card.hidden=false;document.getElementById('native-continuous-count').textContent=completed;}}
 document.querySelectorAll('[data-member-depth]').forEach(link=>{const count=Number(link.dataset.memberDepth);const detail=link.querySelector('small');const action=link.querySelector('i');if(count<=completed){link.href=overviewPath;link.classList.add('done');detail.textContent=count===completed?'当前人格基线':'已被更深结果覆盖';action.textContent='✓';}else{const isDraft=count===draftCount;const answered=Math.max(completed,Math.min(Number(profile.draftAnsweredCount)||0,count));link.href=`/test?questions=${count}&upgrade=1`;detail.textContent=isDraft?`还需补充 ${count-answered} 道新题`:`只需补充 ${count-completed} 道新题`;action.textContent=isDraft?'继续 →':count===next?'升级 →':'→';if(isDraft||count===next)link.classList.add('next');}});
-})()</script>"#.replace("__CONTINUOUS_CARD__", continuous_card).replace("__PROFILE__", &snapshot_profile_json(snapshot)));
+})()</script>"#
+        .replace("__CONTINUOUS_CARD__", continuous_card)
+        .replace("__PROFILE__", &snapshot_profile_json(snapshot)));
     render_page("MBTI", "home", None, vec![AppPane::new("首页", body)])
 }
 
-pub(super) fn render_history_page(snapshot: Option<&AccountSnapshot>) -> String {
+// ==================== History ====================
+pub fn render_history_page(
+    snapshot: Option<&AccountSnapshot>,
+    _entitlement: &EntitlementSnapshot,
+) -> String {
     let mut body = app_heading(
         "LOCAL REPORT HISTORY",
-        "测评记录",
-        "这里只显示当前设备记录的匿名报告。重新打开不会消耗次数，也可以继续查看所有专题和导出文件。",
+        "测评记录与趋势",
+        "所有记录保存在本机 SQLite；完成 2 次以上测评将自动呈现四维演变趋势图。",
     );
-    body.push_str(&format!(r#"<a class="native-active-account" href="/accounts"><span>当前档案</span><b>{}</b><i>切换 ›</i></a><div class="native-history-list">"#,
-        escape_html(snapshot.map(|value| value.active.display_name.as_str()).unwrap_or("我的档案"))));
+    body.push_str(&format!(
+        r#"<a class="native-active-account" href="/accounts"><span>当前档案</span><b>{}</b><i>切换 ›</i></a>"#,
+        escape_html(snapshot.map(|v| v.active.display_name.as_str()).unwrap_or("我的档案"))
+    ));
     let assessments = snapshot
-        .map(|value| value.assessments.as_slice())
+        .map(|v| v.assessments.as_slice())
         .unwrap_or_default();
+    if let Some(trend_svg) = render_history_trend_svg(assessments) {
+        body.push_str(&format!(
+            r#"<div class="native-svg-wrap">{trend_svg}</div>"#
+        ));
+    }
+    body.push_str("<div class=\"native-history-list\">");
     for item in assessments {
         let profile = profile_for(&item.kind);
         body.push_str(&format!(
-            r#"<a href="/report/{}?pane=0"><span class="native-avatar-thumb">{}<b>{}</b></span><div><b>{} · {}</b><small>{} 题 · 倾向清晰度 {}%</small><time>本机 SQLite 保存 · 点击查看完整报告</time></div><i>→</i></a>"#,
+            r#"<a href="/report/{}?pane=0"><span class="native-avatar-thumb">{}<b>{}</b></span><div><b>{} · {}</b><small>{} 题 · 倾向清晰度 {}%</small><time>本机 SQLite 保存 · 点击查看深度报告</time></div><i>→</i></a>"#,
             escape_html(&item.report_id),
             avatar_image(&item.kind, "native-history-avatar"),
             escape_html(&item.kind),
@@ -449,13 +358,35 @@ pub(super) fn render_history_page(snapshot: Option<&AccountSnapshot>) -> String 
     )
 }
 
-pub(super) fn render_accounts_page(snapshot: &AccountSnapshot) -> String {
+// ==================== Accounts & JSON Backup ====================
+pub fn render_accounts_page(
+    snapshot: &AccountSnapshot,
+    entitlement: &EntitlementSnapshot,
+    notice: Option<&str>,
+    error: Option<&str>,
+) -> String {
     let mut body = app_heading(
         "LOCAL IDENTITIES",
-        "用户档案",
-        "每个档案都有独立人格、历史与升级进度。数据保存在本机 SQLite，可在未来绑定云端账号。",
+        "用户档案与数据备份",
+        "每个档案独立保存测评、关系簿、团队、打卡与日记，全部存储在本地 SQLite。",
     );
+    if let Some(msg) = notice {
+        let text = match msg {
+            "renamed" => "档案名称已更新。",
+            "deleted" => "选定档案已安全删除。",
+            "restored" => "JSON 备份已校验并成功恢复。",
+            _ => "操作已完成。",
+        };
+        body.push_str(&format!(r#"<div class="native-notice">✓ {text}</div>"#));
+    }
+    if let Some(err) = error {
+        body.push_str(&format!(
+            r#"<div class="native-notice warn">⚠ {}</div>"#,
+            escape_html(err)
+        ));
+    }
     body.push_str("<div class=\"native-account-list\">");
+    let can_delete = snapshot.accounts.len() > 1;
     for account in &snapshot.accounts {
         let active = account.id == snapshot.active.id;
         body.push_str(&format!(
@@ -463,25 +394,56 @@ pub(super) fn render_accounts_page(snapshot: &AccountSnapshot) -> String {
             if active { " active" } else { "" },
             if active { "当前" } else { "本地" },
             escape_html(&account.display_name),
-            if active { "正在使用此档案" } else { "人格与进度相互独立" },
+            if active { "正在使用此档案" } else { "数据相互独立" },
             if active {
                 format!(r#"<form method="post" action="/accounts/rename"><input type="hidden" name="account_id" value="{}"><input name="display_name" maxlength="24" value="{}" aria-label="档案名称"><button>保存名称</button></form>"#, escape_html(&account.id), escape_html(&account.display_name))
             } else {
-                format!(r#"<form method="post" action="/accounts/switch"><input type="hidden" name="account_id" value="{}"><button>切换到此档案</button></form>"#, escape_html(&account.id))
+                let del = if can_delete {
+                    format!(r#"<form method="post" action="/accounts/delete" style="margin-top:4px"><input type="hidden" name="account_id" value="{}"><button>删除</button></form>"#, escape_html(&account.id))
+                } else {
+                    String::new()
+                };
+                format!(r#"<div><form method="post" action="/accounts/switch"><input type="hidden" name="account_id" value="{}"><button>切换到此档案</button></form>{del}</div>"#, escape_html(&account.id))
             }
         ));
     }
-    body.push_str(r#"</div><form class="native-create-account" method="post" action="/accounts/create"><label><b>新建本地档案</b><span>例如：工作状态、生活状态或家庭成员</span><input name="display_name" maxlength="24" required placeholder="输入档案名称"></label><button class="native-primary">创建并切换</button></form><div class="native-storage-note"><b>可接入式存储</b><p>当前提供者：Local SQLite。账号、测评和修订记录使用稳定 ID；服务端、WebDAV 与网盘同步可通过存储适配器接入。</p></div>"#);
-    render_page("用户档案", "home", Some(r#"<div class="native-history-bar"><a href="/">‹ 首页</a><span>本地虚拟账号</span></div>"#.to_string()), vec![AppPane::new("档案", body)])
+    body.push_str(r#"</div><form class="native-create-account" method="post" action="/accounts/create"><label><b>新建本地档案</b><span>例如：工作状态、生活状态或家庭成员</span><input name="display_name" maxlength="24" required placeholder="输入档案名称"></label><button class="native-primary">创建并切换</button></form>"#);
+
+    let backup_pane = format!(
+        r#"{}<a class="native-primary" href="/accounts/backup.json">导出全量 JSON 备份</a>
+<form class="native-filter-form" method="post" action="/accounts/restore" style="margin-top:14px">
+  <label style="font-size:12px;font-weight:850">粘贴备份 JSON 内容导入恢复</label>
+  <textarea name="backup_json" required placeholder='{{"format":"mbti-local-backup", ...}}'></textarea>
+  <button class="native-primary" type="submit">校验并安全恢复</button>
+</form>
+<div class="native-storage-note"><b>当前权益与存储边界</b><p>权益层级：{}。底层采用 Local SQLite，并保留 SyncProvider 接口支持后续云同步。</p></div>"#,
+        app_heading(
+            "DATA SOVEREIGNTY",
+            "备份与迁移",
+            "更换设备或重装前可导出完整 JSON，损坏文件不会破坏已有数据。"
+        ),
+        entitlement.tier.label()
+    );
+
+    render_page(
+        "用户档案",
+        "home",
+        Some(r#"<div class="native-history-bar"><a href="/">‹ 首页</a><span>本地多档案与备份</span></div>"#.to_string()),
+        vec![
+            AppPane::new("档案", body),
+            AppPane::new("备份与恢复", backup_pane),
+        ],
+    )
 }
 
-pub(super) fn render_types_page() -> String {
+// ==================== Types & 96 Topics ====================
+pub fn render_types_page() -> String {
     let intro = format!(
-        "{}<div class=\"native-avatar-preview\">{}{}{}{}<span><b>16</b> 个原创人格化身</span></div><a class=\"native-primary\" href=\"/test?questions=80&restart=1\">开始测评</a>",
+        "{}<div class=\"native-avatar-preview\">{}{}{}{}<span><b>16</b> 个原创人格化身</span></div><a class=\"native-primary\" href=\"/test?questions=40&restart=1\">开始测评</a>",
         app_heading(
             "PERSONALITY ATLAS",
             "16 种理解世界的方式",
-            "类型是观察镜头，不是人生判决。每种人格都有独立的职业、关系与成长专题。"
+            "类型是观察镜头，不是人生判决。每种人格都有完整的八维阴影、职业战略与六大定制专栏。"
         ),
         avatar_image("INTP", ""),
         avatar_image("INFJ", ""),
@@ -491,27 +453,24 @@ pub(super) fn render_types_page() -> String {
     let mut catalog = app_heading(
         "TYPE LIBRARY",
         "选择一种人格",
-        "列表内部可以滚动；进入后按专题切换屏幕。",
+        "列表内部可以滚动；进入后按专题与深度栏目切换。",
     );
     catalog.push_str("<div class=\"native-type-list\">");
     for kind in PERSONALITY_KINDS {
         let profile = profile_for(kind);
-        let (avatar_name, _) = avatar_meta(kind);
         catalog.push_str(&format!(
-            r#"<a href="/type/{}"><span class="native-avatar-thumb {}">{}<b>{}</b></span><div><b>{}</b><small>{} · {}</small></div><i>→</i></a>"#,
-            kind,
+            r#"<a href="/type/{kind}"><span class="native-avatar-thumb {}">{}<b>{kind}</b></span><div><b>{}</b><small>{} · {}</small></div><i>→</i></a>"#,
             role_class(kind),
             avatar_image(kind, ""),
-            kind,
             escape_html(profile.name),
-            escape_html(avatar_name),
+            escape_html(profile.avatar_name),
             escape_html(profile.role)
         ));
     }
     catalog.push_str("</div>");
     let explore = format!(
-        "{}<div class=\"native-action-list\"><a href=\"/compatibility\"><b>关系配对</b><span>查看 256 种组合的沟通与冲突模式</span></a><a href=\"/services\"><b>个人成长</b><span>职业、学习、关系与行动计划</span></a><a href=\"/theory\"><b>理论说明</b><span>理解四个维度，特别是 N 与 P 的区别</span></a></div>",
-        app_heading("EXPLORE", "继续探索", "从类型画像进入真实生活问题。")
+        "{}<div class=\"native-action-list\"><a href=\"/careers\"><b>84+ 细分职业探索库</b><span>10 大行业岗位说明书、个人适配与避坑预警</span></a><a href=\"/compare\"><b>双型对比与易混辨析</b><span>12 组高频易混类型对照与 5 道情景自检</span></a><a href=\"/compatibility\"><b>256 组深度关系指南</b><span>协调度定级、双向交流剧本与五场景相处</span></a><a href=\"/theory\"><b>理论、N/P 与荣格八维</b><span>理解四维、20 子维度、阴影与 Loop/Grip</span></a></div>",
+        app_heading("EXPLORE", "深入探索工具", "从类型百科直达职业、辨析、关系与理论。")
     );
     render_page(
         "16 型人格",
@@ -520,7 +479,7 @@ pub(super) fn render_types_page() -> String {
         vec![
             AppPane::new("图谱", intro),
             AppPane::new("16 型", catalog),
-            AppPane::new("探索", explore),
+            AppPane::new("工具", explore),
         ],
     )
 }
@@ -538,136 +497,340 @@ fn type_route_tabs(kind: &str, active: Option<&str>) -> String {
     ] {
         let selected = active.unwrap_or("") == topic;
         html.push_str(&format!(
-            r#"<a class="{}" href="/type/{}{}">{}</a>"#,
+            r#"<a class="{}" href="/type/{kind}{}">{label}</a>"#,
             if selected { "active" } else { "" },
-            kind,
             if topic.is_empty() {
                 String::new()
             } else {
                 format!("/{topic}")
             },
-            label
         ));
     }
     html.push_str("</nav>");
     html
 }
 
-pub(super) fn render_type_page(kind: &str, topic: Option<&str>) -> String {
+pub fn render_type_page(
+    kind: &str,
+    topic: Option<&str>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
     let profile = profile_for(kind);
-    let (avatar_name, avatar_description) = avatar_meta(kind);
     let card = format!(
-        "{}<div class=\"native-type-hero {}\">{}<div><small>原创人格化身</small><strong>{}</strong><b>{}</b><span>{}</span><p>{}</p></div></div><blockquote>{}</blockquote>",
-        app_heading(profile.role, kind, profile.summary),
+        "{}<div class=\"native-type-hero {}\">{}<div><small>原创人格化身</small><strong>{kind}</strong><b>{}</b><span>{}</span><p>{}</p></div></div><blockquote>{}</blockquote>",
+        app_heading(profile.role, &format!("{kind} · {}", profile.name), profile.core_summary),
         role_class(kind),
         avatar_image(kind, "native-avatar-large"),
-        kind,
-        escape_html(avatar_name),
+        escape_html(profile.avatar_name),
         escape_html(profile.role),
-        escape_html(avatar_description),
+        escape_html(profile.avatar_story),
         escape_html(profile.tagline)
     );
+
     let mut panes = vec![AppPane::new("名片", card)];
-    if let Some(topic) = topic {
-        let (title, intro, sections) = topic_copy(kind, topic);
+    if let Some(domain) = topic.and_then(TopicDomain::parse) {
+        let content = topic_content(kind, domain);
         panes.push(AppPane::new(
-            "专题说明",
-            app_heading(&topic.to_uppercase(), &title, &intro),
+            "导语",
+            format!(
+                "{}<a class=\"native-primary\" href=\"/journal?kind={kind}\">前往 {kind} 30/90 天打卡台</a>",
+                app_heading(domain.label(), &format!("{kind} · {}", domain.label()), content.lead)
+            ),
         ));
-        for (section_title, body) in sections {
+        let visible = if is_pro { 6 } else { 2 };
+        for (idx, sec) in content.sections.iter().take(visible).enumerate() {
+            let acts = sec
+                .actions
+                .iter()
+                .map(|a| format!("<li>{}</li>", escape_html(a)))
+                .collect::<String>();
             panes.push(AppPane::new(
-                section_title.clone(),
+                format!("第{}节", idx + 1),
                 format!(
-                    "{}<div class=\"native-reading\"><p>{}</p></div>",
-                    app_heading(
-                        "PRACTICAL GUIDE",
-                        &section_title,
-                        "把偏好翻译成可以观察和调整的具体行为。"
-                    ),
-                    escape_html(&body)
+                    "{}<div class=\"native-reading\"><p>{}</p></div><ul class=\"native-list\">{acts}</ul>",
+                    app_heading("PRACTICAL GUIDE", sec.title, "逐型定制深度解析与可执行动作。"),
+                    escape_html(sec.analysis)
+                ),
+            ));
+        }
+        if !is_pro {
+            panes.push(AppPane::new(
+                "Pro 解锁",
+                native_pro_lock(
+                    FeatureGate::FullTopicGuides,
+                    &format!("/type/{kind}/{}", domain.slug()),
                 ),
             ));
         }
     } else {
-        panes.push(AppPane::new(
-            "优势",
-            format!(
-                "{}{}",
-                app_heading("STRENGTHS", "自然优势", "更容易进入心流的行为模式。"),
-                app_list(profile.strengths)
-            ),
-        ));
-        panes.push(AppPane::new(
-            "盲区",
-            format!(
-                "{}{}",
-                app_heading("BLIND SPOTS", "常见盲区", "优势过度使用时可能出现的代价。"),
-                app_list(profile.blindspots)
-            ),
-        ));
-        let mut deep = app_heading("DEEP PROFILE", "组合如何共同作用", &type_deep_summary(kind));
-        deep.push_str("<div class=\"native-reading-list\">");
-        for (title, body) in combination_sections(kind) {
-            deep.push_str(&format!(
-                "<article><h2>{}</h2><p>{}</p></article>",
-                escape_html(&title),
-                escape_html(&body)
+        let mut st_html = app_heading("STRENGTHS", "五大深度优势", "自带高能场景与价值贡献。");
+        st_html.push_str("<div class=\"native-reading-list\">");
+        for s in profile.strengths {
+            st_html.push_str(&format!(
+                "<article><h2>{}</h2><p><b>高能场景：</b>{}</p><p>{}</p></article>",
+                escape_html(s.title),
+                escape_html(s.scene),
+                escape_html(s.guidance)
             ));
         }
-        deep.push_str("</div>");
-        panes.push(AppPane::new("深度", deep));
-        let mut domains = app_heading(
-            "LIFE DOMAINS",
-            "进入生活专题",
-            "每个专题是独立路线，不在一个长页面里堆叠。",
+        st_html.push_str("</div>");
+        panes.push(AppPane::new("优势", st_html));
+
+        let mut bl_html = app_heading("BLIND SPOTS", "五大盲点与修正", "提前识别压力陷阱并微调。");
+        bl_html.push_str("<div class=\"native-reading-list\">");
+        for b in profile.blindspots {
+            bl_html.push_str(&format!(
+                "<article><h2>{}</h2><p><b>触发场景：</b>{}</p><p><b>修正动作：</b>{}</p></article>",
+                escape_html(b.title),
+                escape_html(b.scene),
+                escape_html(b.guidance)
+            ));
+        }
+        bl_html.push_str("</div>");
+        panes.push(AppPane::new("盲区", bl_html));
+
+        let stack_html = format!(
+            "{}<div class=\"native-reading-list\"><article><h2>意识主栈 1–4</h2><p>{}</p></article><article><h2>阴影栈 5–8</h2><p>{}</p><p>{}</p></article><article><h2>Loop：{}</h2><p>{}</p></article><article><h2>Grip：{}</h2><p>{}</p></article></div>",
+            app_heading("JUNGIAN 8 FUNCTIONS", "八维与高压动力学", profile.decision_mechanism),
+            escape_html(&profile.functions_conscious.join(" → ")),
+            escape_html(&profile.functions_shadow.join(" → ")),
+            escape_html(profile.shadow_summary),
+            escape_html(profile.loop_pattern.name),
+            escape_html(profile.loop_pattern.symptoms),
+            escape_html(profile.grip_pattern.name),
+            escape_html(profile.grip_pattern.symptoms),
         );
+        panes.push(AppPane::new("八维", stack_html));
+
+        let rec_jobs = recommended_careers_for(kind);
+        let mut career_html = app_heading(
+            "CAREER",
+            "职业战略与推荐岗位",
+            career_profile_for(kind).mission_statement,
+        );
+        career_html.push_str("<div class=\"native-action-list\">");
+        for j in rec_jobs {
+            career_html.push_str(&format!(
+                r#"<a href="/careers/{}"><b>{}</b><span>{}</span></a>"#,
+                j.slug,
+                escape_html(j.title),
+                escape_html(j.one_liner)
+            ));
+        }
+        career_html.push_str("</div>");
+        panes.push(AppPane::new("职业", career_html));
+
+        let mut famous_html = app_heading(
+            "FIGURES",
+            "代表人物解构",
+            "仅作风格理解参考，不代表官方认证。",
+        );
+        famous_html.push_str("<div class=\"native-reading-list\">");
+        for f in profile.famous_figures {
+            famous_html.push_str(&format!(
+                "<article><h2>{} · {}</h2><p>{}</p></article>",
+                escape_html(f.name),
+                escape_html(f.domain),
+                escape_html(f.analysis)
+            ));
+        }
+        famous_html.push_str("</div>");
+        panes.push(AppPane::new("人物", famous_html));
+
+        let mut domains = app_heading("LIFE DOMAINS", "六大定制专栏", "全部 6 域逐型精写。");
         domains.push_str("<div class=\"native-action-list\">");
-        for topic in ["career", "learning", "love", "life", "friendship", "growth"] {
+        for d in TopicDomain::ALL {
             domains.push_str(&format!(
-                "<a href=\"/type/{}/{}\"><b>{}</b><span>进入专题</span></a>",
-                kind,
-                topic,
-                topic_label(topic)
+                r#"<a href="/type/{kind}/{}"><b>{} {}</b><span>进入 6 节深度专栏</span></a>"#,
+                d.slug(),
+                d.icon(),
+                d.label()
             ));
         }
         domains.push_str("</div>");
         panes.push(AppPane::new("专题", domains));
+
+        let mut rel_html = app_heading(
+            "RELATIONSHIPS",
+            "16 型分层关系榜",
+            "点击任意类型查看双向交流与五场景相处。",
+        );
+        for g in ranked_compatibility_groups(kind) {
+            rel_html.push_str(&format!(
+                "<h2 class=\"native-subtitle\">{}</h2><div class=\"native-action-list\">",
+                g.title
+            ));
+            for item in g.items {
+                rel_html.push_str(&format!(
+                    r#"<a href="/compatibility/{kind}/{}"><b>{} · {}（{} 分）</b><span>{}</span></a>"#,
+                    item.partner_kind,
+                    item.partner_kind,
+                    escape_html(item.partner_name),
+                    item.overall_score,
+                    escape_html(&item.one_liner)
+                ));
+            }
+            rel_html.push_str("</div>");
+        }
+        panes.push(AppPane::new("关系", rel_html));
     }
-    let relations = format!(
-        "{}<a class=\"native-primary\" href=\"/compatibility/{}/ENTJ\">选择另一种人格</a>",
-        app_heading(
-            "RELATIONSHIP MAP",
-            "查看关系地图",
-            "分别理解沟通、价值观、日常节奏、互补和冲突修复。"
-        ),
-        kind
-    );
-    panes.push(AppPane::new("关系", relations));
+
     render_page(
-        &format!("{} {}", kind, profile.name),
+        &format!("{kind} {}", profile.name),
         "types",
         Some(type_route_tabs(kind, topic)),
         panes,
     )
 }
 
-pub(super) fn render_compatibility_landing() -> String {
+// ==================== Careers Explorer ====================
+pub fn render_careers_page(
+    category: Option<&str>,
+    kind: Option<&str>,
+    query: Option<&str>,
+    snapshot: Option<&AccountSnapshot>,
+    _entitlement: &EntitlementSnapshot,
+) -> String {
+    let entries = filter_careers(category, kind, query);
+    let user_kind = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str());
+    let mut body = app_heading(
+        "CAREER EXPLORER",
+        &format!("{} 个细分职业库", all_careers().len()),
+        "按行业、人格或关键词检索真实岗位说明书与个人适配度。",
+    );
+    body.push_str(r#"<form class="native-filter-form" method="get" action="/careers"><div class="native-filter-row"><select name="category"><option value="all">全部行业</option>"#);
+    for cat in CAREER_CATEGORIES {
+        let sel = if category == Some(cat.slug) {
+            " selected"
+        } else {
+            ""
+        };
+        body.push_str(&format!(
+            r#"<option value="{}"{sel}>{}</option>"#,
+            cat.slug, cat.label
+        ));
+    }
+    body.push_str(r#"</select><select name="kind"><option value="">全部人格</option>"#);
+    for k in PERSONALITY_KINDS {
+        let sel = if kind.map(|v| v.eq_ignore_ascii_case(k)).unwrap_or(false) {
+            " selected"
+        } else {
+            ""
+        };
+        body.push_str(&format!(r#"<option value="{k}"{sel}>{k}</option>"#));
+    }
+    body.push_str(&format!(
+        r#"</select></div><input type="search" name="q" value="{}" placeholder="搜索岗位、技能…"><button class="native-primary" style="margin:0" type="submit">筛选（{} 项）</button></form>"#,
+        escape_html(query.unwrap_or_default()),
+        entries.len()
+    ));
+    if let Some(uk) = user_kind {
+        body.push_str(&format!(
+            r#"<div class="native-notice">当前已测人格：{uk} · <a href="/careers?kind={uk}" style="text-decoration:underline">只看 {uk} 适配</a></div>"#
+        ));
+    }
+    body.push_str("<div class=\"native-action-list\">");
+    for entry in entries {
+        body.push_str(&format!(
+            r#"<a href="/careers/{}"><b>{} · {}</b><span>{}（最佳：{}）</span></a>"#,
+            entry.slug,
+            escape_html(entry.title),
+            category_label(entry.category),
+            escape_html(entry.one_liner),
+            entry.best_types.join("/")
+        ));
+    }
+    body.push_str("</div>");
+    render_page(
+        "细分职业库",
+        "types",
+        Some(r#"<div class="native-history-bar"><a href="/types">‹ 人格</a><span>84+ 跨行业职业库</span></div>"#.to_string()),
+        vec![AppPane::new("职业库", body)],
+    )
+}
+
+pub fn render_career_detail_page(
+    entry: &CareerEntry,
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let user_kind = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str());
+    let mut overview = app_heading(category_label(entry.category), entry.title, entry.one_liner);
+    overview.push_str("<div class=\"native-chip-row\">");
+    for t in entry.best_types {
+        overview.push_str(&format!(r#"<a href="/type/{t}/career">核心 {t}</a>"#));
+    }
+    for t in entry.secondary_types {
+        overview.push_str(&format!(r#"<a href="/type/{t}/career">潜力 {t}</a>"#));
+    }
+    overview.push_str("</div>");
+    if let Some(uk) = user_kind {
+        let fit = career_fit_for_type(entry, uk);
+        overview.push_str(&format!(
+            r#"<div class="native-reading-list" style="margin-top:12px"><article><h2>与你的 {uk} 适配：{}（{} 分）</h2><p>{}</p><p>{}</p><p>{}</p></article></div>"#,
+            fit.level_label,
+            fit.score,
+            escape_html(&fit.summary),
+            escape_html(&fit.strengths_in_role),
+            escape_html(&fit.watchouts_in_role)
+        ));
+    }
+
+    let detail = if is_pro {
+        format!(
+            "<div class=\"native-reading-list\"><article><h2>典型一周日常</h2><p>{}</p></article><article><h2>认知适配原理</h2><p>{}</p></article><article><h2>双通道晋升</h2><p>{}</p></article><article><h2>消耗与劝退雷区</h2><p>{}</p></article><article><h2>入门门槛与硬技能</h2><p>{}</p></article></div>",
+            escape_html(entry.daily_reality),
+            escape_html(entry.cognitive_fit),
+            escape_html(entry.growth_tracks),
+            escape_html(entry.energy_drains),
+            escape_html(entry.entry_and_skills)
+        )
+    } else {
+        native_pro_lock(
+            FeatureGate::CareerExplorer,
+            &format!("/careers/{}", entry.slug),
+        )
+    };
+
+    render_page(
+        entry.title,
+        "types",
+        Some(r#"<div class="native-history-bar"><a href="/careers">‹ 职业库</a><span>岗位深度说明书</span></div>"#.to_string()),
+        vec![AppPane::new("适配概览", overview), AppPane::new("完整详情", detail)],
+    )
+}
+
+// ==================== Compatibility ====================
+pub fn render_compatibility_landing(snapshot: Option<&AccountSnapshot>) -> String {
+    let default_left = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str())
+        .unwrap_or("INTP");
     let method = format!(
-        "{}<div class=\"native-visual relation\"><b>256</b><span>种双向关系指南</span></div>",
+        "{}<div class=\"native-visual relation\"><b>256</b><span>组荣格深度关系指南</span></div>",
         app_heading(
             "RELATIONSHIP ATLAS",
-            "匹配不是判定合不合",
-            "它应该解释哪里自然顺畅、哪些差异需要翻译，以及冲突后怎样重新靠近。"
+            "看清协调与碰撞根因",
+            "涵盖 5 档协调定级、A→B 与 B→A 双向沟通手册、误解翻译、职场配合与五场景法则。"
         )
     );
-    let mut builder = app_heading(
-        "START",
-        "选择两种人格",
-        "生成五项可解释指标与不同关系场景。",
-    );
+    let mut builder = app_heading("START", "选择两种人格", "生成完整的双向交流与配合手册。");
     builder.push_str("<form id=\"native-pair-form\" class=\"native-pair-form\"><label>我的类型<select id=\"native-pair-left\">");
     for kind in PERSONALITY_KINDS {
-        builder.push_str(&format!("<option>{kind}</option>"));
+        builder.push_str(&format!(
+            "<option{}>{kind}</option>",
+            if kind == default_left {
+                " selected"
+            } else {
+                ""
+            }
+        ));
     }
     builder.push_str(
         "</select></label><span>×</span><label>对方类型<select id=\"native-pair-right\">",
@@ -679,25 +842,32 @@ pub(super) fn render_compatibility_landing() -> String {
         ));
     }
     builder.push_str("</select></label><button class=\"native-primary\" type=\"submit\">生成关系指南</button></form><script>document.getElementById('native-pair-form').addEventListener('submit',event=>{event.preventDefault();location.href='/compatibility/'+document.getElementById('native-pair-left').value+'/'+document.getElementById('native-pair-right').value})</script>");
+
     let mut featured = app_heading(
         "POPULAR PAIRS",
-        "典型差异",
-        "从常见组合快速理解关系分析的工作方式。",
+        "典型差异与高分组合",
+        "快速体验荣格型间动力学分析。",
     );
     featured.push_str("<div class=\"native-action-list\">");
     for (left, right, label) in [
-        ("INTP", "ENTJ", "思考深度 × 推进力量"),
-        ("INFJ", "ENFP", "洞察深度 × 灵感热度"),
-        ("ISTJ", "ESFP", "稳定秩序 × 当下体验"),
-        ("ISFJ", "ENTP", "具体照料 × 新奇探索"),
-        ("INTJ", "ENFJ", "长期战略 × 人际影响"),
-        ("ISFP", "ESTJ", "真实体验 × 清晰标准"),
+        ("INTP", "ENTJ", "黄金影子互补 · 思考深度 × 推进力量"),
+        ("INFJ", "ENFP", "黄金影子互补 · 洞察深度 × 灵感热度"),
+        ("ISTJ", "ESFP", "对偶全互补 · 稳定秩序 × 当下体验"),
+        ("ISFJ", "ENTP", "高张力对照 · 具体照料 × 新奇探索"),
+        ("INTJ", "ENFJ", "启发赋能 · 长期战略 × 人际影响"),
+        ("INTJ", "ESFJ", "对立碰撞镜子 · 冷静系统 × 温暖人情"),
     ] {
         featured.push_str(&format!(
             "<a href=\"/compatibility/{left}/{right}\"><b>{left} × {right}</b><span>{label}</span></a>"
         ));
     }
     featured.push_str("</div>");
+
+    let tools = format!(
+        "{}<div class=\"native-action-list\"><a href=\"/circle\"><b>亲友 / 同事关系簿</b><span>保存伴侣、朋友、上级与同事类型，速查沟通重点</span></a><a href=\"/team\"><b>2–8 人团队动力学分析仪</b><span>四维比例、八维盲区预警与队内张力对</span></a><a href=\"/compare\"><b>双型并排对比器</b><span>快速区分易混人格的底层功能差异</span></a></div>",
+        app_heading("SOCIAL TOOLS", "关系簿与团队分析", "把 256 组关系引擎直接用到真实圈子和项目组。")
+    );
+
     render_page(
         "关系配对",
         "compatibility",
@@ -706,305 +876,740 @@ pub(super) fn render_compatibility_landing() -> String {
             AppPane::new("方法", method),
             AppPane::new("配对", builder),
             AppPane::new("组合", featured),
+            AppPane::new("关系簿/团队", tools),
         ],
     )
 }
 
-fn score_rows(scores: CompatibilityScores) -> String {
-    let mut html = "<div class=\"native-score-list\">".to_string();
+pub fn render_compatibility_page(
+    left: &str,
+    right: &str,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let pair = analyze_pair(left, right);
+    let lp = profile_for(left);
+    let rp = profile_for(right);
+
+    let overview = format!(
+        "{}<div class=\"native-pair-hero\"><div>{}<b>{left}</b><span>{}</span></div><strong>{}</strong><div>{}<b>{right}</b><span>{}</span></div></div><p style=\"margin:10px 0\"><span class=\"native-badge {}\">{}</span> <span class=\"native-badge\">{}</span></p><p class=\"native-lead\">{}</p><div class=\"native-quote-box\">{}</div><div class=\"native-chip-row\"><a href=\"/compatibility/{right}/{left}\">⇄ 切到 {right} → {left}</a><a href=\"/compare/{left}/{right}\">并排对比</a></div>",
+        app_heading("INTERTYPE DYNAMICS", &format!("{left} × {right}"), pair.harmony_tier.verdict()),
+        avatar_image(left, "native-pair-avatar"),
+        escape_html(lp.name),
+        pair.scores.overall,
+        avatar_image(right, "native-pair-avatar"),
+        escape_html(rp.name),
+        pair.harmony_tier.css_class(),
+        pair.harmony_tier.badge(),
+        pair.relation_kind.label(),
+        escape_html(&pair.summary),
+        escape_html(&pair.cognitive_bridge)
+    );
+
+    let mut metrics = app_heading(
+        "FIVE SIGNALS",
+        "五项指标与协调/摩擦根因",
+        "总分对称可解释，直指双方为何顺畅与为何踩雷。",
+    );
+    metrics.push_str("<div class=\"native-score-list\">");
     for (label, value, focus) in [
-        ("沟通理解", scores.conversation, "pair-conversation"),
-        ("价值观协同", scores.values, "pair-values"),
-        ("日常节奏", scores.daily, "pair-daily"),
-        ("能力互补", scores.complement, "pair-complement"),
-        ("冲突修复", scores.repair, "pair-repair"),
+        ("沟通理解", pair.scores.conversation, "pair-comm"),
+        ("价值观协同", pair.scores.values, "pair-comm"),
+        ("日常节奏", pair.scores.daily, "pair-scenarios"),
+        ("能力互补", pair.scores.complement, "pair-collab"),
+        ("冲突修复", pair.scores.repair, "pair-repair"),
     ] {
-        html.push_str(&format!(
+        metrics.push_str(&format!(
             "<button type=\"button\" data-native-open=\"2\" data-native-focus=\"{focus}\" aria-label=\"查看{label}解释\"><div><b>{label}</b><strong>{value} <small>解释 ›</small></strong></div><i><span style=\"width:{value}%\"></span></i></button>"
         ));
     }
-    html.push_str("</div>");
-    html
-}
-
-pub(super) fn render_compatibility_page(left: &str, right: &str) -> String {
-    let left_profile = profile_for(left);
-    let right_profile = profile_for(right);
-    let scores = compatibility_scores(left, right);
-    let overview = format!(
-        "{}<div class=\"native-pair-hero\"><div>{}<b>{}</b><span>{}</span></div><strong>{}</strong><div>{}<b>{}</b><span>{}</span></div></div><p class=\"native-lead\">{}</p>",
-        app_heading("RELATIONSHIP GUIDE", &format!("{left} × {right}"), &pair_headline(left, right)),
-        avatar_image(left, "native-pair-avatar"),
-        left,
-        escape_html(left_profile.name),
-        overall_score(scores),
-        avatar_image(right, "native-pair-avatar"),
-        right,
-        escape_html(right_profile.name),
-        escape_html(&pair_summary(left, right))
-    );
-    let metrics = format!(
-        "{}{}",
-        app_heading(
-            "FIVE SIGNALS",
-            "五项关系指标",
-            "分数描述默认沟通成本与互补潜力，不是关系成功率。"
-        ),
-        score_rows(scores)
-    );
-    let notes = [
-        ("pair-conversation", "沟通", conversation_note(left, right)),
-        ("pair-values", "价值观", value_note(left, right)),
-        ("pair-daily", "日常", daily_note(left, right)),
-        ("pair-complement", "互补", complement_note(left, right)),
-        ("pair-repair", "修复", repair_note(left, right)),
-    ];
-    let mut scenarios = app_heading(
-        "CONTEXT",
-        "关系如何落进日常",
-        "同一组人格在爱情、朋友、工作和共同生活中会呈现不同侧面。",
-    );
-    scenarios.push_str("<div class=\"native-reading-list\">");
-    for (focus, title, body) in notes {
-        scenarios.push_str(&format!(
-            "<article id=\"{}\"><h2>{}</h2><p>{}</p></article>",
-            focus,
-            title,
-            escape_html(&body)
-        ));
+    metrics
+        .push_str("</div><h2 class=\"native-subtitle\">为何能协调</h2><ul class=\"native-list\">");
+    for s in &pair.why_harmonious {
+        metrics.push_str(&format!("<li>{}</li>", escape_html(s)));
     }
-    scenarios.push_str("</div>");
-    let repair = format!(
-        "{}<div class=\"native-reading-list\"><article><h2>{} 可以先做</h2><p>{}</p></article><article><h2>{} 可以先做</h2><p>{}</p></article></div>",
-        app_heading("REPAIR SCRIPT", "一次可以直接使用的修复对话", "先确认彼此需要，再处理一件具体的事。"),
-        left,
-        escape_html(&pair_action(left, right)),
-        right,
-        escape_html(&pair_action(right, left))
-    );
+    metrics
+        .push_str("</ul><h2 class=\"native-subtitle\">为何易碰撞</h2><ul class=\"native-list\">");
+    for s in &pair.why_friction {
+        metrics.push_str(&format!("<li>{}</li>", escape_html(s)));
+    }
+    metrics.push_str("</ul>");
+
+    let (comm_pane, collab_pane, scenarios_pane, repair_pane) = if is_pro {
+        let mut comm = app_heading(
+            "BIDIRECTIONAL",
+            "双向交流与误解翻译",
+            "精确区分 A→B 与 B→A 说话重点。",
+        );
+        comm.push_str(&format!(
+            "<div id=\"pair-comm\" class=\"native-reading-list\"><article><h2>{left} → {right} 怎么说最有效</h2><p>{}</p><p><b>避坑：</b>{}</p><div class=\"native-quote-box\">{}</div></article><article><h2>{right} → {left} 怎么说最有效</h2><p>{}</p><p><b>避坑：</b>{}</p><div class=\"native-quote-box\">{}</div></article>",
+            escape_html(&pair.left_to_right_comm.effective),
+            escape_html(&pair.left_to_right_comm.avoid),
+            escape_html(&pair.left_to_right_comm.sample_line),
+            escape_html(&pair.right_to_left_comm.effective),
+            escape_html(&pair.right_to_left_comm.avoid),
+            escape_html(&pair.right_to_left_comm.sample_line),
+        ));
+        for row in &pair.misunderstanding_pairs {
+            comm.push_str(&format!(
+                "<article><h2>误解翻译</h2><p><b>本意：</b>{}</p><p><b>常被误读：</b>{}</p><p><b>翻译：</b>{}</p></article>",
+                escape_html(&row.actor_intent),
+                escape_html(&row.misread_as),
+                escape_html(&row.translation)
+            ));
+        }
+        comm.push_str("</div>");
+
+        let collab = format!(
+            "{}<div id=\"pair-collab\" class=\"native-reading-list\"><article><h2>最佳分工</h2><p>{}</p></article><article><h2>会议与同步纪律</h2><p>{}</p></article><article><h2>上下级配合</h2><p>{}</p></article><article><h2>同事与合伙边界</h2><p>{}</p></article></div>",
+            app_heading("COLLABORATION", "职场与任务配合", "清晰界定破局、落地与拍板权。"),
+            escape_html(&pair.collaboration_guide.division_of_labor),
+            escape_html(&pair.collaboration_guide.meeting_rules),
+            escape_html(&pair.collaboration_guide.left_boss_right_report),
+            escape_html(&pair.collaboration_guide.peer_and_cofounder),
+        );
+
+        let mut scen = app_heading(
+            "5 SCENARIOS",
+            "五大场景相处法则",
+            "爱情、朋友、同事、共学、共同生活各自独立拆解。",
+        );
+        scen.push_str("<div id=\"pair-scenarios\" class=\"native-reading-list\">");
+        for sc in &pair.scenarios {
+            scen.push_str(&format!(
+                "<article><h2>{}（{} 分）</h2><p><b>火花：</b>{}</p><p><b>踩雷：</b>{}</p><ul class=\"native-list\">{}</ul></article>",
+                sc.label,
+                sc.score,
+                escape_html(&sc.spark),
+                escape_html(&sc.trap),
+                sc.rules.iter().map(|r| format!("<li>{}</li>", escape_html(r))).collect::<String>()
+            ));
+        }
+        scen.push_str("</div>");
+
+        let repair = format!(
+            "{}<div id=\"pair-repair\" class=\"native-reading-list\"><article><h2>四步冲突修复协议</h2><ul class=\"native-list\">{}</ul></article><article><h2>三大冲突导火索</h2><ul class=\"native-list\">{}</ul></article><article><h2>{left} 先做第一步</h2><p>{}</p></article><article><h2>{right} 先做第一步</h2><p>{}</p></article></div>",
+            app_heading("REPAIR SCRIPT", "专属冲突修复脚本", "先降温复述，再翻译底层需要。"),
+            pair.repair_protocol.iter().map(|s| format!("<li>{}</li>", escape_html(s))).collect::<String>(),
+            pair.conflict_triggers.iter().map(|s| format!("<li>{}</li>", escape_html(s))).collect::<String>(),
+            escape_html(&pair.left_first_step),
+            escape_html(&pair.right_first_step)
+        );
+        (comm, collab, scen, repair)
+    } else {
+        let lock = native_pro_lock(
+            FeatureGate::FullPairPlaybook,
+            &format!("/compatibility/{left}/{right}"),
+        );
+        (lock.clone(), lock.clone(), lock.clone(), lock)
+    };
+
     render_page(
         &format!("{left} × {right}"),
         "compatibility",
         None,
         vec![
-            AppPane::new("概览", overview),
+            AppPane::new("定级", overview),
             AppPane::new("指标", metrics),
-            AppPane::new("场景", scenarios),
-            AppPane::new("修复", repair),
+            AppPane::new("交流", comm_pane),
+            AppPane::new("配合", collab_pane),
+            AppPane::new("5场景", scenarios_pane),
+            AppPane::new("修复", repair_pane),
         ],
     )
 }
 
-fn service_route_tabs(active: Option<&str>) -> String {
-    let active = active.unwrap_or("");
-    let mut html = "<nav class=\"native-route-tabs\">".to_string();
-    for (topic, label) in [
-        ("", "总览"),
-        ("career", "职业"),
-        ("learning", "学习"),
-        ("relationships", "关系"),
-        ("growth", "成长"),
-    ] {
-        html.push_str(&format!(
-            "<a class=\"{}\" href=\"/services{}\">{}</a>",
-            if active == topic { "active" } else { "" },
-            if topic.is_empty() {
-                String::new()
-            } else {
-                format!("/{topic}")
-            },
-            label
+// ==================== Compare ====================
+pub fn render_compare_page(left: Option<&str>, right: Option<&str>) -> String {
+    let l = left.unwrap_or("INTP");
+    let r = right.unwrap_or("INTJ");
+    let cmp = compare_types(l, r);
+
+    let mut diff_body = app_heading("COMPARE", &format!("{l} vs {r}"), &cmp.headline);
+    diff_body.push_str(r#"<form class="native-filter-form" method="get" action="/compare"><div class="native-filter-row"><select name="left">"#);
+    for k in PERSONALITY_KINDS {
+        let sel = if k == l { " selected" } else { "" };
+        diff_body.push_str(&format!(r#"<option value="{k}"{sel}>{k}</option>"#));
+    }
+    diff_body.push_str(r#"</select><select name="right">"#);
+    for k in PERSONALITY_KINDS {
+        let sel = if k == r { " selected" } else { "" };
+        diff_body.push_str(&format!(r#"<option value="{k}"{sel}>{k}</option>"#));
+    }
+    diff_body.push_str(r#"</select></div><button class="native-primary" style="margin:0" type="submit">切换对比类型</button></form><div class="native-reading-list">"#);
+    for row in &cmp.rows {
+        diff_body.push_str(&format!(
+            "<article><h2>{}</h2><p><b>{l}：</b>{}</p><p style=\"margin-top:6px\"><b>{r}：</b>{}</p></article>",
+            row.dimension,
+            escape_html(&row.left_text),
+            escape_html(&row.right_text)
         ));
     }
-    html.push_str("</nav>");
-    html
-}
+    diff_body.push_str("</div>");
 
-fn native_service_cards(active: &str) -> Vec<(&'static str, &'static str)> {
-    match active {
-        "career" => vec![
-            (
-                "职业满足感地图",
-                "把任务结构、环境偏好、能力证据和现实限制放在一起分析。",
-            ),
-            (
-                "岗位拆解",
-                "不按职位名称贴标签，而是拆解真实任务、协作方式与反馈周期。",
-            ),
-            (
-                "优势证据",
-                "把抽象优势转成可以在简历、面试和工作中验证的行为证据。",
-            ),
-            (
-                "环境适配",
-                "识别让你更稳定发挥的自主度、节奏、规则与人际密度。",
-            ),
-            (
-                "决策矩阵",
-                "同时比较兴趣、能力、价值观、机会成本和长期成长空间。",
-            ),
-            ("行动计划", "形成下一周、30 天和 90 天都能执行的职业实验。"),
-        ],
-        "learning" => vec![
-            ("理解入口", "找到更适合你的事实、案例、图景或概念入口。"),
-            ("注意力节奏", "用匹配能量结构的时段和任务长度减少无效坚持。"),
-            ("反馈系统", "根据偏好安排即时反馈、阶段复盘和输出检验。"),
-            ("知识组织", "建立能让信息被检索、关联和迁移的个人知识结构。"),
-            (
-                "考试策略",
-                "在理解、记忆、速度和稳定性之间建立可训练的方案。",
-            ),
-            ("长期成长", "把学习目标转成持续可见的能力证据。"),
-        ],
-        "relationships" => vec![
-            ("沟通翻译", "区分意图、表达方式和对方实际接收到的信息。"),
-            ("亲密关系", "识别安全感、靠近方式、冲突需求和修复节奏。"),
-            ("朋友关系", "理解社交热度之外的信任、陪伴和边界需求。"),
-            ("团队协作", "把决策、反馈、节奏和责任分配说清楚。"),
-            (
-                "组合地图",
-                "用五项维度理解不同人格组合，而不是简单给出合不合。",
-            ),
-            ("修复脚本", "提供冲突后可以直接使用的对话结构。"),
-        ],
-        "growth" => vec![
-            ("模式识别", "识别自然偏好、过度使用和压力反应之间的区别。"),
-            ("微习惯", "从阻力最小的行为开始，让改变可以连续发生。"),
-            ("30 天实验", "选择一个真实场景，用数据和复盘验证成长假设。"),
-            ("90 天路线", "把能力、关系和生活系统放进同一张行动地图。"),
-            ("压力校准", "识别失衡信号，并准备恢复能量和判断力的方案。"),
-            ("长期复盘", "避免把人格类型变成自我限制，持续修正个人模型。"),
-        ],
-        _ => vec![
-            ("职业规划", "从类型偏好走向任务结构、能力证据和现实选择。"),
-            ("学习策略", "匹配理解入口、注意力节奏、反馈和知识组织。"),
-            ("关系咨询", "分析沟通、边界、冲突与修复，不做简单匹配判断。"),
-            ("个人成长", "形成 30 天与 90 天可执行、可复盘的发展计划。"),
-        ],
-    }
-}
-
-pub(super) fn render_services_page(active: Option<&str>) -> String {
-    let key = active.unwrap_or("");
-    let title = service_title(if key.is_empty() { "overview" } else { key });
-    let (observe, action, evidence, related_href, related_label) = match key {
-        "career" => (
-            "记录最近三次高投入与三次高消耗任务，区分任务内容、协作密度、反馈周期和自主度。",
-            "选择一个真实岗位，把职位名称拆成每周实际任务，再做一次低成本访谈或试做。",
-            "用作品、反馈、完成质量和能量变化验证判断，不只依赖“适合/不适合”的感觉。",
-            "/types",
-            "按人格查看职业专题",
-        ),
-        "learning" => (
-            "记录理解最快的材料形式、可持续专注时长，以及最容易中断的触发点。",
-            "为当前学习目标设计一次输入—输出—反馈闭环，并把任务切成一周内可完成的实验。",
-            "比较复述准确度、迁移应用、完成速度和一周后的保留率，持续调整方法。",
-            "/types",
-            "按人格查看学习专题",
-        ),
-        "relationships" => (
-            "把一次分歧拆成事实、解释、感受、需要和请求，先看信息在哪一步发生偏差。",
-            "只选择一个可讨论的问题，用对方能接住的表达方式提出具体、可回应的请求。",
-            "观察理解是否更准确、边界是否更清楚、冲突后是否更容易重新合作。",
-            "/compatibility",
-            "进入人格关系配对",
-        ),
-        "growth" => (
-            "识别自然偏好、优势过度使用和压力反应，找到最常重复的一种行为模式。",
-            "把目标缩成一个可在七天内重复的微行为，并提前设计触发条件与失败后的恢复动作。",
-            "用实际次数、阻力、结果和主观能量复盘，而不是只判断自己有没有意志力。",
-            "/history",
-            "从已有报告开始复盘",
-        ),
-        _ => (
-            "先选一个真实困扰，区分人格偏好、已形成的能力、当前环境和现实约束。",
-            "从职业、学习、关系或成长中只选一条路线，完成一个低成本、可逆的小实验。",
-            "保留行为记录和外部反馈，让结论随证据更新，而不是被四个字母固定。",
-            "/test?questions=40",
-            "建立首次人格基线",
-        ),
-    };
-    let overview = format!(
-        "{}<div class=\"native-visual\"><b>4</b><span>条个人发展路线</span></div>",
-        app_heading(
-            "PERSONAL DEVELOPMENT",
-            title,
-            "把类型洞察与能力、经历、价值观和现实限制一起考虑。"
-        )
+    let mut check_body = app_heading(
+        "SELF-CHECK",
+        "5 道情景辨别自检",
+        "看哪一边的本能反应更像真实日常中的你。",
     );
-    let mut panes = vec![AppPane::new("方法", overview)];
-    for (card_title, body) in native_service_cards(key) {
-        panes.push(AppPane::new(
-            card_title,
-            format!(
-                "{}<div class=\"native-reading-list native-consulting-guide\"><article><h2>这项分析解决什么</h2><p>{}</p></article><article><h2>先观察</h2><p>{}</p></article><article><h2>下一步行动</h2><p>{}</p></article><article><h2>怎样验证有效</h2><p>{}</p></article></div><a class=\"native-primary\" href=\"{}\">{}</a>",
-                app_heading("CONSULTING MODULE", card_title, "一个屏幕只处理一个具体问题。"),
-                escape_html(body),
-                escape_html(observe),
-                escape_html(action),
-                escape_html(evidence),
-                related_href,
-                related_label,
-            ),
+    check_body.push_str("<div class=\"native-reading-list\">");
+    for c in &cmp.self_checks {
+        check_body.push_str(&format!(
+            "<article><h2>{}</h2><p>{}</p><p style=\"margin-top:6px\">{}</p></article>",
+            escape_html(c.scene),
+            escape_html(&c.left_signal),
+            escape_html(&c.right_signal)
         ));
     }
+    check_body.push_str("</div>");
+
+    let mut presets_body = app_heading(
+        "12 PRESETS",
+        "12 组高频易混类型",
+        "一键切换查看最常混淆的邻近人格差异。",
+    );
+    presets_body.push_str("<div class=\"native-action-list\">");
+    for p in CONFUSING_PRESETS {
+        presets_body.push_str(&format!(
+            r#"<a href="/compare/{}/{}"><b>{}</b><span>{}</span></a>"#,
+            p.left,
+            p.right,
+            p.title,
+            escape_html(p.hook)
+        ));
+    }
+    presets_body.push_str("</div>");
+
     render_page(
-        "个人发展",
-        "services",
-        Some(service_route_tabs(active)),
-        panes,
+        &format!("{l} vs {r}"),
+        "types",
+        Some(r#"<div class="native-history-bar"><a href="/types">‹ 人格</a><span>双型并排对比器</span></div>"#.to_string()),
+        vec![
+            AppPane::new("对比", diff_body),
+            AppPane::new("自检", check_body),
+            AppPane::new("12组易混", presets_body),
+        ],
     )
 }
 
-pub(super) fn render_theory_page() -> String {
+// ==================== Circle ====================
+pub fn render_circle_page(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+    notice: Option<&str>,
+) -> String {
+    let my_kind = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str())
+        .unwrap_or("INTP");
+    let contacts = snapshot
+        .map(|s| s.circle_contacts.as_slice())
+        .unwrap_or_default();
+
+    let mut list_body = app_heading(
+        "RELATIONSHIP CIRCLE",
+        &format!("我的关系簿（{} 人）", contacts.len()),
+        &if entitlement.tier == PlanTier::Free {
+            format!("基于当前已测人格 {my_kind} 实时速查协调度；免费体验版最多保存 2 位。")
+        } else {
+            format!("基于当前已测人格 {my_kind} 实时速查协调度与一句话沟通重点。")
+        },
+    );
+    if notice == Some("pro_limit") {
+        list_body.push_str(&format!(
+            r#"<div class="native-notice warn">免费版最多保存 {FREE_CIRCLE_LIMIT} 位联系人。</div>{}"#,
+            native_pro_lock(FeatureGate::CircleAndTeamTools, "/circle")
+        ));
+    } else if notice == Some("added") {
+        list_body.push_str(r#"<div class="native-notice">✓ 已保存到本机 SQLite 关系簿。</div>"#);
+    }
+    list_body.push_str(r#"<a class="native-secondary" style="width:100%;margin-bottom:10px" href="/team?from_circle=1">一键导入团队动力学分析仪 →</a>"#);
+    if contacts.is_empty() {
+        list_body.push_str(
+            "<p class=\"native-note\">暂无联系人，请切到「添加」分页录入你的伴侣、朋友或同事。</p>",
+        );
+    } else {
+        list_body.push_str("<div class=\"native-reading-list\">");
+        for c in contacts {
+            let pair = analyze_pair(my_kind, &c.kind);
+            list_body.push_str(&format!(
+                r#"<article>
+  <h2>{} · {}（{}）</h2>
+  <p><span class="native-badge {}">{} · {} 分</span></p>
+  <p style="margin-top:6px">{}</p>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+    <a href="/compatibility/{my_kind}/{}" style="color:var(--teal-dark);font-size:11px;font-weight:900">打开 {my_kind} × {} 指南 →</a>
+    <form method="post" action="/circle/delete" style="margin:0"><input type="hidden" name="contact_id" value="{}"><button class="native-secondary" type="submit">移除</button></form>
+  </div>
+</article>"#,
+                escape_html(&c.name),
+                escape_html(&c.kind),
+                relation_role_label(&c.relation_role),
+                pair.harmony_tier.css_class(),
+                pair.harmony_tier.badge(),
+                pair.scores.overall,
+                escape_html(if c.note.is_empty() { &pair.left_first_step } else { &c.note }),
+                escape_html(&c.kind),
+                escape_html(&c.kind),
+                escape_html(&c.id)
+            ));
+        }
+        list_body.push_str("</div>");
+    }
+
+    let mut add_body = app_heading(
+        "ADD CONTACT",
+        "添加联系人",
+        "记录身边人的 MBTI 类型与备注。",
+    );
+    add_body.push_str(r#"<form class="native-filter-form" method="post" action="/circle/add">
+  <input name="name" maxlength="24" required placeholder="姓名或昵称">
+  <div class="native-filter-row">
+    <select name="relation_role"><option value="partner">伴侣</option><option value="friend">挚友</option><option value="colleague">同事</option><option value="manager">上级</option><option value="report">下属</option><option value="family">家人</option><option value="study">学习搭档</option></select>
+    <select name="kind">"#);
+    for k in PERSONALITY_KINDS {
+        add_body.push_str(&format!(r#"<option value="{k}">{k}</option>"#));
+    }
+    add_body.push_str(
+        r#"</select></div>
+  <input name="note" maxlength="120" placeholder="相处备注（可选）">
+  <button class="native-primary" type="submit">保存到本机 SQLite</button>
+</form>"#,
+    );
+
+    render_page(
+        "亲友关系簿",
+        "compatibility",
+        Some(r#"<div class="native-history-bar"><a href="/compatibility">‹ 关系</a><span>SQLite 关系簿</span></div>"#.to_string()),
+        vec![AppPane::new("联系人", list_body), AppPane::new("添加", add_body)],
+    )
+}
+
+// ==================== Team Dynamics ====================
+pub fn render_team_page(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+    selected_id: Option<&str>,
+    from_circle: bool,
+    preview_members: Option<&[TeamMember]>,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let teams = snapshot.map(|s| s.teams.as_slice()).unwrap_or_default();
+    let active_members: Vec<TeamMember> = if let Some(prev) = preview_members {
+        prev.to_vec()
+    } else if let Some(tid) = selected_id {
+        teams
+            .iter()
+            .find(|t| t.id == tid)
+            .map(|t| t.members.clone())
+            .unwrap_or_default()
+    } else if from_circle {
+        let mut list = Vec::new();
+        if let Some(snap) = snapshot {
+            if let Some(best) = &snap.best {
+                list.push(TeamMember {
+                    name: snap.active.display_name.clone(),
+                    role: "我自己".to_string(),
+                    kind: best.kind.clone(),
+                });
+            }
+            for c in snap.circle_contacts.iter().take(7) {
+                list.push(TeamMember {
+                    name: c.name.clone(),
+                    role: relation_role_label(&c.relation_role).to_string(),
+                    kind: c.kind.clone(),
+                });
+            }
+        }
+        list
+    } else if let Some(first) = teams.first() {
+        first.members.clone()
+    } else {
+        vec![
+            TeamMember {
+                name: "架构".into(),
+                role: "技术".into(),
+                kind: "INTJ".into(),
+            },
+            TeamMember {
+                name: "产品".into(),
+                role: "增长".into(),
+                kind: "ENTP".into(),
+            },
+            TeamMember {
+                name: "体验".into(),
+                role: "设计".into(),
+                kind: "INFJ".into(),
+            },
+            TeamMember {
+                name: "运营".into(),
+                role: "交付".into(),
+                kind: "ISTJ".into(),
+            },
+        ]
+    };
+
+    let mut diag_body = app_heading(
+        "TEAM DYNAMICS",
+        &format!("团队诊断（{} 人）", active_members.len()),
+        "实时分析四维比例、八维覆盖、盲区预警与分工建议。",
+    );
+    if !teams.is_empty() {
+        diag_body.push_str("<div class=\"native-chip-row\">");
+        for t in teams {
+            diag_body.push_str(&format!(
+                r#"<a href="/team?id={}">{} ({}人)</a>"#,
+                escape_html(&t.id),
+                escape_html(&t.name),
+                t.members.len()
+            ));
+        }
+        diag_body.push_str("</div>");
+    }
+    if active_members.len() >= 2 {
+        let an = analyze_team(&active_members);
+        diag_body.push_str("<div class=\"native-dimension-list\" style=\"margin-top:10px\">");
+        for ax in &an.axes {
+            diag_body.push_str(&format!(
+                "<article><div><b>{} {}%</b><strong>{} {}%</strong></div><i><span style=\"width:{}%\"></span></i></article>",
+                ax.left_char, ax.left_percent, ax.right_char, ax.right_percent, ax.left_percent.max(5)
+            ));
+        }
+        diag_body.push_str("</div>");
+        if is_pro {
+            diag_body
+                .push_str("<h2 class=\"native-subtitle\">盲区预警</h2><ul class=\"native-list\">");
+            for b in &an.blindspots {
+                diag_body.push_str(&format!("<li>{}</li>", escape_html(b)));
+            }
+            diag_body.push_str("</ul><h2 class=\"native-subtitle\">会议与决策建议</h2><div class=\"native-reading-list\">");
+            diag_body.push_str(&format!("<article><h2>会议</h2><p>{}</p></article><article><h2>决策</h2><p>{}</p></article></div>", escape_html(&an.meeting_advice), escape_html(&an.decision_advice)));
+            diag_body
+                .push_str("<h2 class=\"native-subtitle\">成员分工</h2><ul class=\"native-list\">");
+            for d in &an.division_advice {
+                diag_body.push_str(&format!("<li>{}</li>", escape_html(d)));
+            }
+            diag_body.push_str("</ul>");
+        } else {
+            diag_body.push_str(&native_pro_lock(FeatureGate::CircleAndTeamTools, "/team"));
+        }
+    }
+
+    let mut form_body = app_heading(
+        "CONFIGURE TEAM",
+        "配置 2–8 人成员",
+        "手工选型或从关系簿一键带入。",
+    );
+    form_body.push_str(r#"<form class="native-filter-form" method="post" action="/team/analyze"><input name="team_name" maxlength="32" value="核心协作组" placeholder="工作区名称">"#);
+    for idx in 1..=8 {
+        let ex = active_members.get(idx - 1);
+        form_body.push_str(&format!(
+            r#"<div class="native-filter-row"><input name="member_name_{idx}" value="{}" placeholder="成员 {idx} 姓名"><select name="member_kind_{idx}"><option value="">— 空 —</option>"#,
+            escape_html(ex.map(|m| m.name.as_str()).unwrap_or(""))
+        ));
+        for k in PERSONALITY_KINDS {
+            let sel = if ex.map(|m| m.kind.as_str()) == Some(k) {
+                " selected"
+            } else {
+                ""
+            };
+            form_body.push_str(&format!(r#"<option value="{k}"{sel}>{k}</option>"#));
+        }
+        form_body.push_str("</select></div>");
+    }
+    form_body.push_str(r#"<button class="native-primary" type="submit">即时分析团队</button><button class="native-secondary" type="submit" formaction="/team/save">保存到 SQLite</button></form>"#);
+
+    render_page(
+        "团队动力学",
+        "compatibility",
+        Some(r#"<div class="native-history-bar"><a href="/compatibility">‹ 关系</a><span>2–8 人团队分析仪</span></div>"#.to_string()),
+        vec![AppPane::new("诊断", diag_body), AppPane::new("配置成员", form_body)],
+    )
+}
+
+// ==================== Growth Journal ====================
+pub fn render_journal_page(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+    kind_override: Option<&str>,
+    category_filter: Option<&str>,
+) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let active_kind = kind_override
+        .filter(|k| valid_kind(k))
+        .or_else(|| {
+            snapshot
+                .and_then(|s| s.best.as_ref())
+                .map(|b| b.kind.as_str())
+        })
+        .unwrap_or("INTP");
+    let tasks = growth_tasks_for(active_kind);
+    let done_set: HashSet<String> = snapshot
+        .map(|s| {
+            s.growth_checkins
+                .iter()
+                .filter(|c| c.kind == active_kind && c.completed)
+                .map(|c| c.task_id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let done_count = tasks
+        .iter()
+        .filter(|t| done_set.contains(t.task_id))
+        .count();
+
+    let mut tasks_body = app_heading(
+        "30 / 90 DAY PLAN",
+        &format!("{active_kind} 成长打卡（{done_count}/{}）", tasks.len()),
+        "按人格定制的 12 项 30 天微实验与 3 项 90 天目标。",
+    );
+    if !is_pro {
+        tasks_body.push_str(&native_pro_lock(FeatureGate::GrowthJournal, "/journal"));
+    }
+    for task in tasks {
+        let checked = done_set.contains(task.task_id);
+        tasks_body.push_str(&format!(
+            r#"<div class="native-checkin-card{}">
+  <div><b>{} · {}</b><small>{} · {}</small></div>
+  <form method="post" action="/journal/checkin" style="margin:0">
+    <input type="hidden" name="kind" value="{active_kind}">
+    <input type="hidden" name="task_id" value="{}">
+    <input type="hidden" name="completed" value="{}">
+    <button type="submit">{}</button>
+  </form>
+</div>"#,
+            if checked { " done" } else { "" },
+            task.horizon,
+            escape_html(task.title),
+            escape_html(task.phase_label),
+            escape_html(task.detail),
+            task.task_id,
+            if checked { "0" } else { "1" },
+            if checked { "✓" } else { "打卡" }
+        ));
+    }
+
+    let mut notes_body = app_heading(
+        "OBSERVATION JOURNAL",
+        "自我观察日记",
+        "记录高能充能或明显消耗的场景，沉淀个人使用说明书。",
+    );
+    notes_body.push_str(r#"<form class="native-filter-form" method="post" action="/journal/note">
+  <div class="native-filter-row">
+    <select name="category"><option value="career">职业</option><option value="learning">学习</option><option value="love">爱情</option><option value="life">生活</option><option value="friendship">交友</option><option value="growth">成长</option></select>
+    <select name="energy_level"><option value="high">高能充能</option><option value="steady" selected>平稳如常</option><option value="drained">明显消耗</option></select>
+  </div>
+  <input name="title" maxlength="60" required placeholder="场景标题">
+  <textarea name="body" required placeholder="发生了什么？什么触发了高能或消耗？"></textarea>
+  <button class="native-primary" style="margin:0" type="submit">保存观察日记</button>
+</form><div class="native-reading-list">"#);
+    let notes = snapshot
+        .map(|s| s.growth_notes.as_slice())
+        .unwrap_or_default();
+    for note in notes.iter().filter(|n| {
+        category_filter
+            .map(|c| c.is_empty() || n.category == c)
+            .unwrap_or(true)
+    }) {
+        notes_body.push_str(&format!(
+            r#"<article><h2>{}</h2><p><span class="native-badge">{} · {}</span></p><p style="margin-top:6px">{}</p></article>"#,
+            escape_html(&note.title),
+            topic_label(&note.category),
+            energy_level_label(&note.energy_level),
+            escape_html(&note.body)
+        ));
+    }
+    notes_body.push_str("</div>");
+
+    render_page(
+        "成长打卡",
+        "services",
+        Some(r#"<div class="native-history-bar"><a href="/services">‹ 成长</a><span>30/90 天微实验与日记</span></div>"#.to_string()),
+        vec![AppPane::new("打卡清单", tasks_body), AppPane::new("观察日记", notes_body)],
+    )
+}
+
+// ==================== Services, Theory, Pro, Privacy ====================
+pub fn render_services_page(
+    active: Option<&str>,
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
+    let my_kind = snapshot
+        .and_then(|s| s.best.as_ref())
+        .map(|b| b.kind.as_str())
+        .unwrap_or("INTP");
+    let studio = format!(
+        "{}<div class=\"native-action-list\">
+  <a href=\"/journal?kind={my_kind}\"><b>30 / 90 天成长打卡与日记</b><span>勾选 {my_kind} 专属 15 项微实验并记录能量日记</span></a>
+  <a href=\"/careers?kind={my_kind}\"><b>84+ 细分职业探索库</b><span>查看与 {my_kind} 匹配的岗位与避坑预警</span></a>
+  <a href=\"/pro\"><b>MBTI Pro 专业版权益（{}）</b><span>查看方案或一键切换 Free / Pro 预览视角</span></a>
+  <a href=\"/privacy\"><b>隐私政策与科学边界</b><span>离线数据主权、心理测量说明与开源字体许可</span></a>
+</div>",
+        app_heading("GROWTH STUDIO", "成长工具箱与咨询", "把人格洞察转化为可验证的日常行动。"),
+        entitlement.tier.label()
+    );
+    let mut domains_body = app_heading(
+        "PERSONAL TOPICS",
+        &format!("{my_kind} 六大定制专栏"),
+        "基于当前已测人格一键直达 6 节实操指南。",
+    );
+    domains_body.push_str("<div class=\"native-action-list\">");
+    for d in TopicDomain::ALL {
+        let tc = topic_content(my_kind, d);
+        domains_body.push_str(&format!(
+            r#"<a href="/type/{my_kind}/{}"><b>{} {}</b><span>{}</span></a>"#,
+            d.slug(),
+            d.icon(),
+            d.label(),
+            escape_html(tc.lead)
+        ));
+    }
+    domains_body.push_str("</div>");
+
+    let mut panes = vec![
+        AppPane::new("工具箱", studio),
+        AppPane::new("定制专栏", domains_body),
+    ];
+    if let Some(d) = active.and_then(TopicDomain::parse) {
+        let tc = topic_content(my_kind, d);
+        panes.insert(
+            0,
+            AppPane::new(
+                d.short_label(),
+                format!(
+                    "{}<a class=\"native-primary\" href=\"/type/{my_kind}/{}\">阅读 {my_kind} 完整专栏 →</a>",
+                    app_heading(d.label(), &format!("{my_kind} · {}", d.label()), tc.lead),
+                    d.slug()
+                ),
+            ),
+        );
+    }
+    render_page("成长与工具", "services", None, panes)
+}
+
+pub fn render_theory_page() -> String {
     let mut panes = vec![AppPane::new(
         "说明",
         format!(
-            "{}<div class=\"native-reading\"><p>结果更适合用于提出自我观察假设，不适合用于招聘筛选、心理诊断或判断谁更优秀。</p></div>",
-            app_heading("HOW TO READ YOUR TYPE", "四个字母描述偏好", "它们不代表能力高低，也不决定人生上限。")
+            "{}<div class=\"native-reading\"><p>MBTI、20 项子维度与荣格八维用于提出自我观察与沟通假设，不构成临床诊断、招聘硬筛或命运判决。</p></div>",
+            app_heading("HOW TO READ", "四维与荣格八维说明", "偏好没有高低之分，成熟在于扩大行为弹性。")
         ),
     )];
     for (label, title, body) in [
         (
             "E / I",
             "外向与内向",
-            "关注能量和注意力更自然地流向哪里。外向不等于健谈，内向不等于害羞。",
+            "能量来源：外向靠外部互动充能，内向靠安静独处整理回血。",
         ),
         (
             "S / N",
             "实感与直觉",
-            "关注信息入口。S 更信任事实、经验与细节；N 更关注模式、意义与可能性。",
+            "信息入口：S 重事实证据与细节步骤，N 重模式规律与未来可能。",
         ),
         (
             "T / F",
             "思考与情感",
-            "关注决定时优先保护什么。T 先看逻辑一致，F 先看价值、关系与人的处境。",
+            "判断准则：T 先看逻辑一致与公平效率，F 先看价值底线与人际处境。",
         ),
         (
             "J / P",
             "判断与知觉",
-            "关注如何组织外部生活。J 倾向计划和收束，P 倾向探索和保留选择。",
+            "行动节奏：J 偏前置规划与及早定案，P 偏弹性探索与动态调整。",
         ),
     ] {
         panes.push(AppPane::new(
             label,
             format!(
-                "{}<div class=\"native-reading\"><p>{}</p></div>",
-                app_heading("DIMENSION", title, "这是偏好维度，不是优劣排序。"),
-                body
+                "{}<div class=\"native-reading\"><p>{body}</p></div>",
+                app_heading("DIMENSION", title, "四维偏好之一")
             ),
         ));
     }
     panes.push(AppPane::new(
         "N 与 P",
         format!(
-            "{}<div class=\"native-reading-list\"><article><h2>直觉 N 是信息镜头</h2><p>它回答“你首先注意什么”。N 容易看到模式、隐喻、未来走势和没被说出的联系。</p></article><article><h2>知觉 P 是行动节奏</h2><p>它回答“你如何面对外部安排”。P 更愿意探索、调整和保留重新选择的空间。</p></article><article><h2>一句话区分</h2><p>N 是看世界的镜头，P 是推进事情的节奏。一个人可以是 NJ，也可以是 SP。</p></article></div>",
-            app_heading("MOST CONFUSED", "直觉 N 和知觉 P", "一个处理信息，一个组织外部行动。")
+            "{}<div class=\"native-reading-list\"><article><h2>直觉 N 是信息镜头</h2><p>回答「你首先注意什么」：模式、隐喻、联系与趋势。</p></article><article><h2>知觉 P 是行动节奏</h2><p>回答「你如何组织安排」：开放、灵活、保留选择。</p></article><article><h2>一句话记住</h2><p>N 是望远镜，P 是方向盘；NJ 既有直觉又善规划，SP 既务实又爱应变。</p></article></div>",
+            app_heading("MOST CONFUSED", "直觉 N 与知觉 P", "最常混淆的两个字母")
         ),
     ));
-    render_page("理论说明", "", None, panes)
+    render_page("理论说明", "types", None, panes)
 }
 
+pub fn render_pro_page(entitlement: &EntitlementSnapshot) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let mut body = app_heading(
+        "MBTI PRO",
+        "Pro 专业版权益中心",
+        &format!(
+            "当前状态：{}（{}）",
+            entitlement.tier.label(),
+            entitlement.source
+        ),
+    );
+    body.push_str(&format!(
+        r#"<div class="native-filter-form">
+  <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="pro"><button class="{}" style="width:100%" type="submit">切换为 Pro 完整视角</button></form>
+  <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="free"><button class="{}" style="width:100%" type="submit">切换为 Free 免费体验视角</button></form>
+</div><div class="native-reading-list">"#,
+        if is_pro { "native-primary" } else { "native-secondary" },
+        if !is_pro { "native-primary" } else { "native-secondary" }
+    ));
+    for plan in commercial_plans() {
+        body.push_str(&format!(
+            "<article><h2>{} · {}</h2><p><b>{}</b> · {}</p><ul class=\"native-list\">{}</ul></article>",
+            escape_html(plan.name),
+            escape_html(plan.price_display),
+            escape_html(plan.billing_note),
+            escape_html(plan.summary),
+            plan.highlights.iter().map(|h| format!("<li>{}</li>", escape_html(h))).collect::<String>()
+        ));
+    }
+    body.push_str("</div>");
+    render_page(
+        "Pro 权益",
+        "services",
+        Some(r#"<div class="native-history-bar"><a href="/services">‹ 成长</a><span>商业化权益中心</span></div>"#.to_string()),
+        vec![AppPane::new("Pro 方案", body)],
+    )
+}
+
+pub fn render_pro_gate_page(gate: FeatureGate, entitlement: &EntitlementSnapshot) -> String {
+    let body = format!(
+        "{}{}",
+        app_heading(
+            "PRO FEATURE",
+            gate.title(),
+            &format!("当前视角：{}", entitlement.tier.label())
+        ),
+        native_pro_lock(gate, "/pro")
+    );
+    render_page(
+        "Pro 专业版解锁",
+        "services",
+        Some(r#"<div class="native-history-bar"><a href="/">‹ 首页</a><span>免费预览与 Pro 解锁</span></div>"#.to_string()),
+        vec![AppPane::new("权益解锁", body)],
+    )
+}
+
+pub fn render_privacy_page() -> String {
+    let body = format!(
+        "{}<div class=\"native-reading-list\">
+  <article><h2>1. 离线优先与零追踪</h2><p>所有测评、档案、关系簿、团队、打卡与日记 100% 存储在设备本地 SQLite，无广告追踪，支持随时导出全量 JSON 或删除档案。</p></article>
+  <article><h2>2. 心理测量科学边界</h2><p>本应用用于自我觉察、职业探索与沟通参考，不构成临床心理诊断、医疗意见、法律或财务建议，亦不得作为招聘淘汰唯一标准。</p></article>
+  <article><h2>3. 开源字体许可</h2><p>导出文档内嵌基于 SIL OFL 1.1 的 Noto Sans SC 裁剪中文字体子集。</p></article>
+</div>",
+        app_heading("PRIVACY & COMPLIANCE", "隐私政策与科学边界", "公开分发透明合规声明")
+    );
+    render_page(
+        "隐私与边界",
+        "services",
+        Some(r#"<div class="native-history-bar"><a href="/services">‹ 成长</a><span>隐私与合规</span></div>"#.to_string()),
+        vec![AppPane::new("政策声明", body)],
+    )
+}
+
+// ==================== Report Page (Preserves AppSmokeTest DOM Contracts) ====================
 fn dimension_meta(
     left: char,
     right: char,
@@ -1034,33 +1639,35 @@ fn dimension_meta(
             "J 更偏好提前确定、建立计划、完成闭环和获得可控感。",
             "P 更偏好继续探索、根据现场调整并为新信息保留选择。",
         ),
-        _ => (
-            "dimension-other",
-            "偏好维度",
-            "左侧表示这一维度的一种自然偏好。",
-            "右侧表示同一维度的另一种自然偏好。",
-        ),
+        _ => ("dimension-other", "偏好维度", "左极偏好", "右极偏好"),
     }
 }
 
-pub(super) fn render_report_page(
+pub fn render_report_page(
     answers: &HashMap<String, i32>,
     result: &ResultModel,
     report_id: Option<&str>,
+    entitlement: &EntitlementSnapshot,
 ) -> String {
-    let (avatar_name, avatar_description) = avatar_meta(&result.kind);
+    let is_pro = entitlement.tier == PlanTier::Pro;
+    let profile = result.profile;
+    let career_prof = career_profile_for(&result.kind);
+    let rec_jobs = recommended_careers_for(&result.kind);
+
+    // Dimension explanation pane sits at index 11
     let mut overview = format!(
-        "{}<div class=\"native-result-hero {}\">{}<div><small>{}</small><strong>{}</strong><b>{}</b><span>{}</span></div><button class=\"native-confidence\" type=\"button\" data-native-open=\"1\" aria-label=\"查看置信度和深度解释\"><b>{}%</b><small>解释</small></button></div><p class=\"native-avatar-story\">{}</p><p class=\"native-lead\">{}</p>",
-        app_heading("YOUR PERSONALITY", "你的人格画像", "结果用于提出自我观察假设，不是心理诊断。"),
+        "{}<div class=\"native-result-hero {}\">{}<div><small>{} · 稳态 {}%</small><strong>{}</strong><b>{}</b><span>{}</span></div><button class=\"native-confidence\" type=\"button\" data-native-open=\"1\" aria-label=\"查看置信度和深度解释\"><b>{}%</b><small>子维</small></button></div><p class=\"native-avatar-story\">{}</p><p class=\"native-lead\">{}</p>",
+        app_heading("YOUR PERSONALITY", "你的人格画像", "结果用于自我觉察与沟通参考，不构成临床诊断。"),
         role_class(&result.kind),
         avatar_image(&result.kind, "native-result-avatar"),
-        escape_html(avatar_name),
-        result.kind,
-        escape_html(result.profile.name),
-        escape_html(result.profile.role),
+        escape_html(profile.avatar_name),
+        result.stability_score,
+        escape_html(&result.type_with_stability()),
+        escape_html(profile.name),
+        escape_html(profile.role),
         result.confidence,
-        escape_html(avatar_description),
-        escape_html(result.profile.summary)
+        escape_html(profile.avatar_story),
+        escape_html(profile.core_summary)
     );
     if report_id.is_some() {
         overview.push_str(
@@ -1071,28 +1678,38 @@ pub(super) fn render_report_page(
     for dimension in result.dimensions {
         let (focus_id, title, _, _) = dimension_meta(dimension.left, dimension.right);
         overview.push_str(&format!(
-            "<button class=\"native-metric-link\" type=\"button\" data-native-open=\"10\" data-native-focus=\"{}\" aria-label=\"查看{}解释\"><div><b>{}</b><strong>{} {}% <small>查看解释 ›</small></strong></div><i><span style=\"width:{}%\"></span></i></button>",
-            focus_id,
-            title,
-            title,
-            dimension.winner,
-            dimension.percent,
-            dimension.percent
+            "<button class=\"native-metric-link\" type=\"button\" data-native-open=\"11\" data-native-focus=\"{focus_id}\" aria-label=\"查看{title}解释\"><div><b>{title}</b><strong>{} {}% <small>查看解释 ›</small></strong></div><i><span style=\"width:{}%\"></span></i></button>",
+            dimension.winner, dimension.percent, dimension.percent
         ));
     }
-    overview.push_str("</div><div class=\"native-export-row\">");
+    overview.push_str("</div>");
+    if !result.close_types.is_empty() {
+        overview.push_str("<div class=\"native-chip-row\">");
+        for c in &result.close_types {
+            overview.push_str(&format!(
+                r#"<a href="/compare/{}/{}">边界辨析：{} vs {} ›</a>"#,
+                result.kind, c.kind, result.kind, c.kind
+            ));
+        }
+        overview.push_str("</div>");
+    }
+    overview.push_str("<div class=\"native-export-row\">");
     if let Some(id) = report_id {
-        overview.push_str(&format!(
-            "<a href=\"/report/{id}/export.pdf\">导出 PDF</a><a href=\"/report/{id}/export.docx\">导出 Word</a>"
-        ));
-    } else {
+        if is_pro {
+            overview.push_str(&format!(
+                "<a href=\"/report/{id}/export.pdf\">导出 PDF</a><a href=\"/report/{id}/export.docx\">导出 Word</a>"
+            ));
+        } else {
+            overview
+                .push_str("<a href=\"/pro\">Pro 解锁 PDF</a><a href=\"/pro\">Pro 解锁 Word</a>");
+        }
+    } else if is_pro {
         let hidden = answers
             .iter()
-            .map(|(key, value)| {
+            .map(|(k, v)| {
                 format!(
-                    "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
-                    escape_html(key),
-                    value
+                    r#"<input type="hidden" name="{}" value="{v}">"#,
+                    escape_html(k)
                 )
             })
             .collect::<String>();
@@ -1106,131 +1723,270 @@ pub(super) fn render_report_page(
         ));
     }
 
-    let mut deep = app_heading(
-        "DEEP PROFILE",
-        "组合型深度分析",
-        &type_deep_summary(&result.kind),
-    );
-    deep.push_str("<div class=\"native-reading-list\">");
-    for (title, body) in combination_sections(&result.kind) {
-        deep.push_str(&format!(
-            "<article><h2>{}</h2><p>{}</p></article>",
-            escape_html(&title),
-            escape_html(&body)
+    // Pane 1: 20 Facets
+    let facets_pane = if is_pro {
+        let mut s = app_heading(
+            "20 FACETS",
+            "20 项行为子维度",
+            "紫色标注为你与刻板印象不同的反偏好亮点。",
+        );
+        s.push_str("<div class=\"native-facet-list\">");
+        for f in &result.facets {
+            let cls = if f.is_out_of_preference {
+                "native-facet-card out-pref"
+            } else {
+                "native-facet-card"
+            };
+            let tag = if f.is_out_of_preference {
+                " <span class=\"native-badge out-pref\">反偏好</span>"
+            } else {
+                ""
+            };
+            s.push_str(&format!(
+                "<div class=\"{cls}\"><header><b>{}{tag}</b><strong>{} {}%</strong></header><i><span style=\"width:{}%\"></span></i><small>{}</small></div>",
+                escape_html(f.meta.name),
+                escape_html(f.winner_label()),
+                f.percent,
+                f.percent,
+                escape_html(if f.note.is_empty() { f.meta.summary } else { &f.note })
+            ));
+        }
+        s.push_str("</div>");
+        s
+    } else {
+        native_pro_lock(FeatureGate::FacetsAndCognitive, "/pro")
+    };
+
+    // Pane 2: Jungian 8 Cognitive Functions
+    let cognitive_pane = if is_pro {
+        let mut s = app_heading(
+            "JUNGIAN 8 FUNCTIONS",
+            "荣格八维与阴影栈",
+            profile.shadow_summary,
+        );
+        s.push_str(&format!(
+            "<div class=\"native-svg-wrap\">{}</div><div class=\"native-reading-list\">",
+            render_cognitive_svg(&result.cognitive_scores)
+        ));
+        for c in &result.cognitive_scores {
+            s.push_str(&format!(
+                "<article><h2>{} · {}（活跃 {}）</h2><p>{}</p></article>",
+                escape_html(c.code),
+                escape_html(c.role_in_stack),
+                c.score,
+                escape_html(c.description)
+            ));
+        }
+        s.push_str("</div>");
+        s
+    } else {
+        native_pro_lock(FeatureGate::FacetsAndCognitive, "/pro")
+    };
+
+    // Pane 3: Loop & Grip
+    let loop_grip_pane = if is_pro {
+        format!(
+            "{}<div class=\"native-reading-list\"><article><h2>内耗循环：{}</h2><p>{}</p><p><b>诱因：</b>{}</p><ul class=\"native-list\">{}</ul></article><article><h2>高压抓握：{}</h2><p>{}</p><p><b>诱因：</b>{}</p><ul class=\"native-list\">{}</ul></article></div>",
+            app_heading("STRESS DYNAMICS", "Loop 与 Grip 脱困", "识别压力前兆并按步骤复位。"),
+            escape_html(profile.loop_pattern.name),
+            escape_html(profile.loop_pattern.symptoms),
+            escape_html(profile.loop_pattern.triggers),
+            profile.loop_pattern.recovery.iter().map(|x| format!("<li>{}</li>", escape_html(x))).collect::<String>(),
+            escape_html(profile.grip_pattern.name),
+            escape_html(profile.grip_pattern.symptoms),
+            escape_html(profile.grip_pattern.triggers),
+            profile.grip_pattern.recovery.iter().map(|x| format!("<li>{}</li>", escape_html(x))).collect::<String>(),
+        )
+    } else {
+        native_pro_lock(FeatureGate::FacetsAndCognitive, "/pro")
+    };
+
+    // Pane 4: Strengths
+    let mut strengths_pane = app_heading("STRENGTHS", "五大深度优势", profile.inner_motivation);
+    strengths_pane.push_str("<div class=\"native-reading-list\">");
+    for s in profile.strengths {
+        strengths_pane.push_str(&format!(
+            "<article><h2>{}</h2><p><b>高能场景：</b>{}</p><p>{}</p></article>",
+            escape_html(s.title),
+            escape_html(s.scene),
+            escape_html(s.guidance)
         ));
     }
-    deep.push_str("</div>");
+    strengths_pane.push_str("</div>");
 
-    let career = format!(
-        "{}<h2 class=\"native-subtitle\">匹配任务方向</h2>{}<h2 class=\"native-subtitle\">具体职业示例</h2>{}",
-        app_heading("CAREER", "职业规划", "职业满足感取决于任务结构、环境与能力证据，不只是职位名称。"),
-        app_list(result.profile.careers),
-        app_list(precise_careers_for(&result.kind))
+    // Pane 5: Blindspots
+    let mut blindspots_pane = app_heading(
+        "BLIND SPOTS",
+        "五大盲点与修正",
+        "提前识别优势过载与高压代价。",
     );
-    let communication = format!(
-        "{}<div class=\"native-reading-list\"><article><h2>沟通入口</h2><p>{}</p></article><article><h2>压力状态</h2><p>{}</p></article><article><h2>团队协作</h2><p>{}</p></article></div>",
-        app_heading("COMMUNICATION", "沟通与压力", "把偏好翻译成对方可以理解的行为。"),
-        escape_html(&communication_for(&result.kind)),
-        escape_html(&stress_for(&result.kind)),
-        escape_html(team_for(&result.kind))
+    blindspots_pane.push_str("<div class=\"native-reading-list\">");
+    for b in profile.blindspots {
+        blindspots_pane.push_str(&format!(
+            "<article><h2>{}</h2><p><b>触发场景：</b>{}</p><p><b>修正动作：</b>{}</p></article>",
+            escape_html(b.title),
+            escape_html(b.scene),
+            escape_html(b.guidance)
+        ));
+    }
+    blindspots_pane.push_str("</div>");
+
+    // Pane 6: Career
+    let mut career_pane = app_heading(
+        "CAREER STRATEGY",
+        "职业规划与避坑",
+        career_prof.mission_statement,
     );
-    let relationships = format!(
-        "{}{}<a class=\"native-primary\" href=\"/compatibility/{}/ENTJ\">进入关系配对</a>",
-        app_heading(
-            "RELATIONSHIPS",
-            "个人发展与人际关系",
-            "理解安全感、边界、靠近方式和修复节奏。"
-        ),
-        app_list(result.profile.relationships),
+    career_pane.push_str("<div class=\"native-action-list\">");
+    for j in rec_jobs {
+        career_pane.push_str(&format!(
+            r#"<a href="/careers/{}"><b>{}</b><span>{}</span></a>"#,
+            j.slug,
+            escape_html(j.title),
+            escape_html(j.one_liner)
+        ));
+    }
+    career_pane.push_str(
+        "</div><h2 class=\"native-subtitle\">避坑岗位预警</h2><div class=\"native-reading-list\">",
+    );
+    for pit in career_prof.pitfall_careers {
+        career_pane.push_str(&format!(
+            "<article><h2>{}</h2><p>{}</p><p><b>重构：</b>{}</p></article>",
+            escape_html(pit.title),
+            escape_html(pit.why_draining),
+            escape_html(pit.crafting_fix)
+        ));
+    }
+    career_pane.push_str(&format!(
+        "</div><a class=\"native-primary\" href=\"/careers?kind={}\">进入 84+ 细分职业库 →</a>",
         result.kind
+    ));
+
+    // Pane 7: Famous
+    let mut famous_pane = app_heading("EXAMPLES", "代表人物解构", "仅作风格参考，不代表官方认证。");
+    famous_pane.push_str("<div class=\"native-reading-list\">");
+    for f in profile.famous_figures {
+        famous_pane.push_str(&format!(
+            "<article><h2>{} · {}</h2><p>{}</p></article>",
+            escape_html(f.name),
+            escape_html(f.domain),
+            escape_html(f.analysis)
+        ));
+    }
+    famous_pane.push_str("</div>");
+
+    // Pane 8: Relationships
+    let mut rel_pane = app_heading(
+        "RELATIONSHIPS",
+        "16 型分层关系榜",
+        "点击任意类型查看双向交流、配合与五场景相处。",
     );
-    let growth = format!(
-        "{}{}",
+    for g in ranked_compatibility_groups(&result.kind) {
+        rel_pane.push_str(&format!(
+            "<h2 class=\"native-subtitle\">{}</h2><div class=\"native-action-list\">",
+            g.title
+        ));
+        for item in g.items {
+            rel_pane.push_str(&format!(
+                r#"<a href="/compatibility/{}/{}"><b>{} · {}（{} 分）</b><span>{}</span></a>"#,
+                result.kind,
+                item.partner_kind,
+                item.partner_kind,
+                escape_html(item.partner_name),
+                item.overall_score,
+                escape_html(&item.one_liner)
+            ));
+        }
+        rel_pane.push_str("</div>");
+    }
+
+    // Pane 9: Growth & 6 Topics
+    let mut growth_pane = app_heading(
+        "GROWTH & TOPICS",
+        "六大专栏与 30/90 天成长",
+        "全部逐型深度定制，联动本地打卡台。",
+    );
+    growth_pane.push_str(&format!(
+        r#"<a class="native-primary" style="margin:0 0 12px" href="/journal?kind={}">开启 {} 30/90 天成长打卡 →</a><div class="native-action-list">"#,
+        result.kind, result.kind
+    ));
+    for d in TopicDomain::ALL {
+        growth_pane.push_str(&format!(
+            r#"<a href="/type/{}/{}"><b>{} {}</b><span>查看 6 节深度指南</span></a>"#,
+            result.kind,
+            d.slug(),
+            d.icon(),
+            d.label()
+        ));
+    }
+    growth_pane.push_str("</div>");
+
+    // Pane 10: Share Card
+    let card_pane = if let Some(id) = report_id {
+        if is_pro {
+            format!(
+                "{}<img src=\"/report/{id}/card.svg\" alt=\"{} 人格名片\" style=\"width:100%;border-radius:12px;border:1px solid var(--line)\"><a class=\"native-primary\" href=\"/report/{id}/card.svg?download=1\">下载 / 分享高清名片 SVG</a>",
+                app_heading("SHARE CARD", "高清人格名片海报", "1080×1920 自包含 SVG，内嵌原创动物化身。"),
+                result.kind
+            )
+        } else {
+            native_pro_lock(FeatureGate::ReportExportsAndCard, "/pro")
+        }
+    } else {
         app_heading(
-            "GROWTH",
-            "成长路线",
-            "成长不是变成相反类型，而是扩大可选择的行为范围。"
-        ),
-        app_list(result.profile.growth)
-    );
-    let functions = format!(
-        "{}{}",
-        app_heading(
-            "COGNITIVE RHYTHM",
-            "认知功能参考",
-            "用于解释注意力和判断节奏，不把功能堆栈当成诊断。"
-        ),
-        app_text_list(functions_for(&result.kind))
-    );
-    let famous = format!(
-        "{}{}<p class=\"native-note\">名人仅用于帮助理解公开形象风格，不代表本人认证或心理诊断。</p>",
-        app_heading("EXAMPLES", "古今中外人物与作品角色", "示例不是证明，只是辅助理解。"),
-        app_list(famous_examples_for(&result.kind))
-    );
-    let mut dimensions = format!(
-        "{}<p class=\"native-note\">点击结果页中的任意指标会直接定位到对应解释。百分比表示本次答案在同一维度两端的相对分布，不是能力、准确率或优劣评分。</p><div class=\"native-reading-list native-dimension-explanations\">",
+            "SHARE CARD",
+            "名片预览",
+            "保存报告后可一键生成 1080×1920 高清人格名片。",
+        )
+    };
+
+    // Pane 11: Dimensions explanation
+    let mut dimensions_pane = format!(
+        "{}<p class=\"native-note\">点击结果页中的任意指标会直接定位到对应解释。百分比反映相对分布，不是能力高低评分。</p><div class=\"native-reading-list native-dimension-explanations\">",
         app_heading("FOUR DIMENSIONS", "四个维度分别是什么意思", "每一端都是偏好，不是优点与缺点。")
     );
     for dimension in result.dimensions {
         let (focus_id, title, left_copy, right_copy) =
             dimension_meta(dimension.left, dimension.right);
-        dimensions.push_str(&format!(
-            "<article id=\"{}\"><h2>{}</h2><strong>本次结果：{} {}% · 另一端 {}%</strong><p>{}</p><p>{}</p><small>接近 50% 通常表示两端较均衡、场景影响较大；明显偏向一端表示该偏好在本次回答中更稳定。</small></article>",
-            focus_id,
-            title,
+        dimensions_pane.push_str(&format!(
+            "<article id=\"{focus_id}\"><h2>{title}</h2><strong>本次结果：{} {}% · 另一端 {}%</strong><p>{left_copy}</p><p>{right_copy}</p><small>接近 50% 通常表示两端较均衡、场景弹性高；明显偏向一端表示偏好更稳定。</small></article>",
             dimension.winner,
             dimension.percent,
             100_u8.saturating_sub(dimension.percent),
-            left_copy,
-            right_copy,
         ));
     }
-    dimensions.push_str("</div>");
-    let report_tools = r#"<div class="native-report-tools"><button type="button" data-native-back aria-label="返回上一个报告页面">‹</button><span><b>完整报告</b><small>可以返回，也可以随时切换栏目</small></span><a href="/history">记录</a></div>"#.to_string();
+    dimensions_pane.push_str("</div>");
+
+    let report_tools = r#"<div class="native-report-tools"><button type="button" data-native-back aria-label="返回上一个报告页面">‹</button><span><b>完整深度报告</b><small>可返回，也可左右切换全部深度栏目</small></span><a href="/history">记录</a></div>"#.to_string();
     render_page(
         &format!("{} 完整报告", result.kind),
         "types",
         Some(report_tools),
         vec![
             AppPane::new("结果", overview),
-            AppPane::new("深度", deep),
-            AppPane::new(
-                "优势",
-                format!(
-                    "{}{}",
-                    app_heading("STRENGTHS", "优势模式", "容易自然发挥的行为模式。"),
-                    app_list(result.profile.strengths)
-                ),
-            ),
-            AppPane::new(
-                "盲区",
-                format!(
-                    "{}{}",
-                    app_heading("BLIND SPOTS", "常见盲区", "优势过度使用时可能出现的代价。"),
-                    app_list(result.profile.blindspots)
-                ),
-            ),
-            AppPane::new("功能", functions),
-            AppPane::new("职业", career),
-            AppPane::new("人物", famous),
-            AppPane::new("关系", relationships),
-            AppPane::new("成长", growth),
-            AppPane::new("沟通", communication),
-            AppPane::new("维度", dimensions),
+            AppPane::new("子维", facets_pane),
+            AppPane::new("八维", cognitive_pane),
+            AppPane::new("脱困", loop_grip_pane),
+            AppPane::new("优势", strengths_pane),
+            AppPane::new("盲区", blindspots_pane),
+            AppPane::new("职业", career_pane),
+            AppPane::new("人物", famous_pane),
+            AppPane::new("关系", rel_pane),
+            AppPane::new("成长", growth_pane),
+            AppPane::new("名片", card_pane),
+            AppPane::new("维度", dimensions_pane),
         ],
     )
 }
 
-pub(super) fn render_test_page(
-    question_count: usize,
-    snapshot: Option<&AccountSnapshot>,
-) -> String {
+// ==================== Assessment Flow (Preserves All Native Test Contracts) ====================
+pub fn render_test_page(question_count: usize, snapshot: Option<&AccountSnapshot>) -> String {
     let question_count = normalize_question_count(Some(question_count));
     let questions = staged_questions_for_count(question_count);
     render_test_session(question_count, questions, snapshot, false)
 }
 
-pub(super) fn render_continuous_test_page(snapshot: Option<&AccountSnapshot>) -> Option<String> {
+pub fn render_continuous_test_page(snapshot: Option<&AccountSnapshot>) -> Option<String> {
     let best = snapshot?.best.as_ref()?;
     if best.question_count < CONTINUOUS_BASE_COUNT {
         return None;
@@ -1272,26 +2028,20 @@ fn render_test_session(
     };
     let mut html = format!(
         r#"<!doctype html><html lang="zh-CN" class="app-native"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>MBTI 测评</title><link rel="stylesheet" href="/assets/app-native.css"></head><body class="native-assessment">
-<header class="assessment-top"><a href="/" aria-label="退出测评">←</a><div><small id="assessment-stage-kicker">{}</small><b id="assessment-stage-name">{}</b></div><strong><span><i id="assessment-current">1</i> / {}</span><small id="assessment-percent">0%</small></strong></header>
+<header class="assessment-top"><a href="/" aria-label="退出测评">←</a><div><small id="assessment-stage-kicker">{stage_kicker}</small><b id="assessment-stage-name">{stage_name}</b></div><strong><span><i id="assessment-current">1</i> / {}</span><small id="assessment-percent">0%</small></strong></header>
 <div class="assessment-progress"><span id="assessment-progress-bar"></span></div><div class="native-assessment-memory" id="native-assessment-memory" hidden></div>
-<form id="native-test" class="assessment-form" method="post" action="{}" data-count="{}">{}"#,
-        stage_kicker,
-        stage_name,
+<form id="native-test" class="assessment-form" method="post" action="{form_action}" data-count="{question_count}">{hidden_mode}"#,
         questions.len(),
-        form_action,
-        question_count,
-        hidden_mode,
     );
     for (index, staged) in questions.iter().enumerate() {
         let question = &staged.question;
         html.push_str(&format!(
-            r#"<fieldset class="native-question{}" data-index="{}" data-stage="{}" data-stage-name="{}" data-stage-summary="{}"{}>
+            r#"<fieldset class="native-question{}" data-index="{index}" data-stage="{}" data-stage-name="{}" data-stage-summary="{}"{}>
 <legend><small>问题 {:02}</small><em>{}</em><b>{}</b></legend>
 <div class="native-poles"><article><span>A</span><p>{}</p></article><i>更像哪一边？</i><article><span>B</span><p>{}</p></article></div>
 <div class="native-scale" role="radiogroup">{}</div><div class="native-scale-caption"><span>完全像 A</span><span>两边相近</span><span>完全像 B</span></div>
 </fieldset>"#,
             if index == 0 { " active" } else { "" },
-            index,
             staged.stage.slug(),
             staged.stage.name(),
             staged.stage.summary(),
@@ -1386,7 +2136,7 @@ fn render_test_session(
     percentLabel.textContent = `${completedPercent}%`;
     stageName.textContent = question.dataset.stageName;
     const stageNumber = [...new Set(questions.map(item => item.dataset.stage))].indexOf(question.dataset.stage) + 1;
-    stageKicker.textContent = `阶段 ${stageNumber}`;
+    stageKicker.textContent = continuous ? '持续题库' : `阶段 ${stageNumber}`;
     previous.disabled = current === 0;
     next.hidden = current === questions.length - 1;
     submit.hidden = current !== questions.length - 1;
@@ -1433,376 +2183,3 @@ fn render_test_session(
         .replace("__DRAFT__", &snapshot_draft_json(snapshot, question_count)));
     html
 }
-
-pub(super) const CSS: &str = r#"
-:root {
-  --ink: #1f2633;
-  --muted: #687386;
-  --teal: #2f8f83;
-  --teal-dark: #1f6f66;
-  --violet: #7a5cff;
-  --line: #d9e2df;
-  --surface: #fff;
-  --canvas: #f5f7f5;
-}
-* { box-sizing: border-box; }
-html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
-body {
-  display: grid;
-  grid-template-rows: 58px minmax(0, 1fr) 64px;
-  color: var(--ink);
-  background: var(--canvas);
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  -webkit-tap-highlight-color: transparent;
-}
-a { color: inherit; text-decoration: none; }
-button, select { font: inherit; }
-.native-topbar {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 7px 16px;
-  border-bottom: 1px solid var(--line);
-  background: rgba(250,252,250,.97);
-}
-.native-brand { display: flex; align-items: center; gap: 9px; }
-.native-brand img { width: 35px; height: 35px; }
-.native-brand span { display: grid; line-height: 1; }
-.native-brand b { font-size: 16px; letter-spacing: -.02em; }
-.native-brand small { margin-top: 4px; color: #7b8582; font-size: 9px; font-weight: 750; }
-.native-info { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid #cfe0dc; border-radius: 8px; color: var(--teal-dark); background: #eaf3f0; font: 800 16px Georgia,serif; }
-.native-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.native-route-tabs, .native-pager {
-  min-width: 0;
-  flex: 0 0 auto;
-  display: flex;
-  gap: 2px;
-  padding: 5px 10px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--line);
-  background: #f1f5f3;
-  scrollbar-width: none;
-}
-.native-route-tabs::-webkit-scrollbar, .native-pager::-webkit-scrollbar, .native-window::-webkit-scrollbar { display: none; }
-.native-route-tabs a { flex: 0 0 auto; padding: 7px 10px; border-radius: 7px; color: #78827f; font-size: 11px; font-weight: 800; }
-.native-route-tabs a.active { color: var(--teal-dark); background: #dfeeea; }
-.native-pager { min-height: 43px; gap: 20px; align-items: end; padding-block: 0; background: var(--surface); }
-.native-pager button {
-  position: relative;
-  min-width: max-content;
-  height: 42px;
-  padding: 0 1px 10px;
-  border: 0;
-  color: #7d8784;
-  background: transparent;
-  font-size: 11px;
-  font-weight: 850;
-}
-.native-pager button.active { color: var(--teal-dark); }
-.native-pager button.active:after { content:""; position:absolute; right:0; bottom:0; left:0; height:3px; background:var(--teal); }
-.native-deck { position: relative; min-width: 0; min-height: 0; flex: 1 1 auto; overflow: hidden; background: var(--surface); }
-.native-window {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  padding: 18px 17px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  background: var(--surface);
-  scrollbar-width: none;
-}
-.native-window[hidden] { display: none; }
-.native-window.forward { animation: native-forward .21s cubic-bezier(.2,.75,.25,1) both; }
-.native-window.back { animation: native-back .21s cubic-bezier(.2,.75,.25,1) both; }
-@keyframes native-forward { from { opacity:0; transform:translateX(26px); } to { opacity:1; transform:none; } }
-@keyframes native-back { from { opacity:0; transform:translateX(-26px); } to { opacity:1; transform:none; } }
-.native-leaving-forward .native-main { opacity:0; transform:translateX(-20px); transition:.15s ease; }
-.native-leaving-back .native-main { opacity:0; transform:translateX(20px); transition:.15s ease; }
-.native-enter-forward .native-main { animation:native-route-enter-forward .2s cubic-bezier(.2,.75,.25,1) both; }
-.native-enter-back .native-main { animation:native-route-enter-back .2s cubic-bezier(.2,.75,.25,1) both; }
-@keyframes native-route-enter-forward { from { opacity:0; transform:translateX(20px); } to { opacity:1; transform:none; } }
-@keyframes native-route-enter-back { from { opacity:0; transform:translateX(-20px); } to { opacity:1; transform:none; } }
-.native-tabbar {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0,1fr));
-  border-top: 1px solid var(--line);
-  background: #fff;
-}
-.native-tabbar a { position:relative; min-width:0; display:grid; grid-template-rows:28px auto; place-items:center; padding:7px 2px 5px; color:#7d8784; line-height:1; }
-.native-tabbar i { font-size: 22px; font-style: normal; }
-.native-tabbar span { font-size: 10px; font-weight: 800; }
-.native-tabbar a.active { color: var(--teal-dark); }
-.native-tabbar a.active:before { content:""; position:absolute; top:-1px; width:24px; height:3px; background:var(--teal); }
-.native-window-head { margin: 0 0 17px; }
-.native-window-head small { color: var(--teal-dark); font-size: 10px; font-weight: 900; letter-spacing: .1em; }
-.native-window-head h1 { margin: 8px 0 8px; font-size: clamp(1.75rem, 7vw, 2.25rem); line-height: 1.07; letter-spacing: -.04em; }
-.native-window-head p, .native-lead { margin:0; color:var(--muted); font-size: 13px; line-height: 1.6; }
-.native-home-hero {
-  flex: 0 0 152px;
-  padding: 18px;
-  border-left: 4px solid var(--teal);
-  background: linear-gradient(110deg,#e8f4f1 0%,#f7f5ff 100%);
-}
-.native-home-hero small { color:var(--teal-dark); font-size:10px; font-weight:900; letter-spacing:.1em; }
-.native-home-hero h1 { margin:9px 0 8px; font-size:1.75rem; line-height:1.06; letter-spacing:-.045em; }
-.native-home-hero p { margin:0; color:#536663; font-size:11px; font-weight:750; }
-.native-home-title { flex:0 0 49px; display:flex; align-items:end; justify-content:space-between; padding:9px 2px 8px; }
-.native-home-title b { font-size:16px; }
-.native-home-title span,.native-home-title a { color:var(--teal-dark); font-size:9px; font-weight:850; }
-.native-window:has(.native-home-hero) { display:flex; flex-direction:column; padding:12px 14px 9px; overflow:hidden; }
-.native-home-state,.native-member-home { min-height:0; height:100%; display:flex; flex-direction:column; }.native-home-state[hidden],.native-member-home[hidden] { display:none; }
-.native-depth-list { min-height:0; flex:1 1 auto; display:grid; grid-template-rows:repeat(4,minmax(0,1fr)); border-top:1px solid var(--line); }
-.native-depth-list a { min-height:0; display:grid; grid-template-columns:48px minmax(0,1fr) auto; gap:10px; align-items:center; padding:6px 4px; border-bottom:1px solid var(--line); }
-.native-depth-list > a > strong { color:var(--teal-dark); font-size:1.55rem; }
-.native-depth-list > a > span { display:grid; gap:3px; }
-.native-depth-list b { font-size:13px; }
-.native-depth-list small { color:var(--muted); font-size:9px; }
-.native-depth-list i { min-width:max-content; color:var(--teal-dark); font-style:normal; font-weight:900; white-space:nowrap; }
-.native-member-card { flex:0 0 174px; display:grid; grid-template-columns:128px minmax(0,1fr); grid-template-rows:minmax(0,1fr) 36px; gap:0 12px; overflow:hidden; background:#e8f4f1; }
-.native-member-avatar-link { grid-row:1 / 3; width:128px; height:174px; display:block!important; padding:0!important; overflow:hidden; border:0!important; }
-.native-member-avatar-link > img { width:100%; height:100%; object-fit:cover; object-position:center 35%; transition:transform .18s ease; }
-.native-member-avatar-link:active > img { transform:scale(.98); }
-.native-member-card > div { min-width:0; display:grid; align-content:center; gap:3px; padding:10px 10px 4px 0; }
-.native-member-card small { color:var(--teal-dark); font-size:9px; font-weight:900; letter-spacing:.08em; }.native-member-card strong { font-size:1.8rem; line-height:1; }.native-member-card b { overflow:hidden; font-size:12px; text-overflow:ellipsis; white-space:nowrap; }.native-member-card span { color:var(--muted); font-size:9px; }.native-member-card span i { color:var(--teal-dark); font-style:normal; font-weight:900; }
-.native-member-card > a:not(.native-member-avatar-link) { display:flex; align-items:center; align-self:stretch; padding-right:10px; border-top:1px solid #c8ddd8; color:var(--teal-dark); font-size:10px; font-weight:900; }
-.native-account-entry { width:34px; height:34px; display:grid; place-items:center; border:1px solid #c9ddd8; border-radius:50%; color:var(--teal-dark); background:#e8f4f1; font-size:18px; font-weight:900; }
-.native-active-account { flex:0 0 38px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:8px; align-items:center; padding:7px 10px; border-bottom:1px solid #c9ddd8; color:#315f59; background:#edf7f4; }
-.native-active-account span,.native-active-account i { font-size:9px; font-style:normal; }.native-active-account b { overflow:hidden; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
-.native-account-list { margin-top:14px; border-top:1px solid var(--line); }
-.native-account-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; padding:13px 3px; border-bottom:1px solid var(--line); }
-.native-account-row.active { margin-inline:-8px; padding-inline:11px; background:#edf7f4; box-shadow:inset 3px 0 var(--teal); }
-.native-account-row > div { min-width:0; display:grid; gap:3px; }.native-account-row > div span { color:var(--teal-dark); font-size:8px; font-weight:900; letter-spacing:.08em; }.native-account-row > div b { overflow:hidden; font-size:14px; text-overflow:ellipsis; white-space:nowrap; }.native-account-row > div small { color:var(--muted); font-size:9px; }
-.native-account-row form { display:flex; gap:5px; align-items:center; }.native-account-row input,.native-create-account input { width:112px; min-height:36px; padding:7px 9px; border:1px solid #cbd9d6; border-radius:7px; color:var(--ink); background:#fff; }.native-account-row button,.native-create-account button { min-height:36px; padding:7px 10px; border:1px solid #bfd5d0; border-radius:7px; color:var(--teal-dark); background:#fff; font-size:9px; font-weight:900; }
-.native-create-account { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:end; margin-top:22px; padding:15px; background:#f2f0f8; }.native-create-account label { display:grid; gap:5px; }.native-create-account label b { font-size:13px; }.native-create-account label span { color:var(--muted); font-size:9px; }.native-create-account input { width:100%; }.native-create-account .native-primary { margin:0; color:#fff; background:var(--teal); }
-.native-storage-note { margin-top:14px; padding:13px 15px; border-left:3px solid var(--violet); background:#f7f6fb; }.native-storage-note b { font-size:11px; }.native-storage-note p { margin:5px 0 0; color:var(--muted); font-size:9px; line-height:1.5; }
-.native-member-depths a.done { opacity:.66; }.native-member-depths a.next { margin-inline:-4px; padding-inline:8px; background:#f1eefa; box-shadow:inset 3px 0 #7656a6; }
-.native-continuous-card { min-height:0; flex:0 0 116px; display:grid; grid-template-columns:44px minmax(0,1fr) auto; grid-template-rows:auto minmax(0,1fr); gap:4px 10px; align-items:center; padding:11px 14px; border-left:4px solid var(--violet); background:linear-gradient(135deg,#edf7f4,#f2eef9); }
-.native-continuous-card[hidden] { display:none; }.native-continuous-card > small { grid-column:1 / -1; align-self:end; color:#68509a; font-size:8px; font-weight:900; letter-spacing:.1em; }.native-continuous-card > strong { color:var(--teal-dark); font-size:2.35rem; line-height:1; }.native-continuous-card > div { min-width:0; display:grid; gap:2px; }.native-continuous-card b { font-size:15px; }.native-continuous-card span { overflow:hidden; color:var(--muted); font-size:9px; line-height:1.35; text-overflow:ellipsis; white-space:nowrap; }.native-continuous-card em { color:#68509a; font-size:8px; font-style:normal; font-weight:850; }.native-continuous-card em strong { font-size:13px; }.native-continuous-card > i { min-width:max-content; color:var(--teal-dark); font-size:10px; font-style:normal; font-weight:900; white-space:nowrap; }
-.native-visual { min-height:190px; display:grid; place-content:center; margin-top:18px; border-left:5px solid var(--teal); background:linear-gradient(120deg,#e7f4f1,#f1edfb); text-align:center; }
-.native-visual b { color:var(--teal-dark); font-size:4.35rem; line-height:1; }
-.native-visual span { margin-top:10px; color:var(--muted); font-weight:800; }
-.native-visual.relation { min-height:175px; }
-.native-visual.relation b { font-size:3.8rem; }
-.native-avatar-preview { position:relative; min-height:205px; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:end; margin-top:14px; overflow:hidden; border-left:5px solid var(--teal); background:linear-gradient(115deg,#e8f4f1,#f2edf8); }
-.native-avatar-preview > img { width:138%; max-width:none; aspect-ratio:1; object-fit:cover; transform:translateX(-14%) scale(1.08); transform-origin:center 40%; }
-.native-avatar-preview > span { position:absolute; right:12px; bottom:10px; left:12px; display:flex; align-items:baseline; justify-content:center; gap:6px; padding:7px 10px; color:#fff; background:rgba(31,38,51,.86); font-size:11px; font-weight:800; backdrop-filter:blur(8px); }
-.native-avatar-preview > span b { font-size:17px; }
-.native-primary { min-height:44px; display:grid; place-items:center; margin-top:18px; padding:10px 15px; border:0; border-radius:9px; color:#fff; background:var(--teal); font-weight:850; }
-.native-type-list, .native-action-list, .native-reading-list, .native-score-list, .native-dimension-list { border-top:1px solid var(--line); }
-.native-type-list > a { min-height:78px; display:grid; grid-template-columns:68px minmax(0,1fr) 18px; gap:11px; align-items:center; border-bottom:1px solid var(--line); }
-.native-avatar-thumb { position:relative; width:62px; height:62px; display:block; overflow:hidden; background:#e9f2ef; }
-.native-avatar-thumb > img { width:100%; height:100%; object-fit:cover; transform:scale(1.46); transform-origin:center 34%; }
-.native-avatar-thumb > b { position:absolute; right:3px; bottom:3px; left:3px; padding:2px 3px; color:#fff; background:rgba(31,38,51,.78); font-size:8px; letter-spacing:.06em; text-align:center; }
-.native-type-mark { width:56px; height:43px; display:grid; place-items:center; color:#fff; background:var(--teal); font-size:13px; font-weight:900; }
-.native-type-mark.analyst { background:#8059a5; }.native-type-mark.diplomat { background:#318b5e; }.native-type-mark.sentinel { background:#397e9b; }.native-type-mark.explorer { background:#bd8a29; }
-.native-type-list div { display:grid; gap:4px; }.native-type-list b { font-size:14px; }.native-type-list small { color:var(--muted); font-size:10px; }.native-type-list i { color:var(--teal-dark); font-style:normal; }
-.native-action-list a { min-height:67px; display:grid; align-content:center; gap:4px; padding:10px 3px; border-bottom:1px solid var(--line); }
-.native-action-list b { font-size:14px; }.native-action-list span { color:var(--muted); font-size:11px; }
-.native-history-bar,.native-report-tools { min-height:42px; flex:0 0 auto; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:9px; align-items:center; padding:5px 12px; border-bottom:1px solid var(--line); background:#f2f6f4; }
-.native-history-bar a,.native-report-tools > button,.native-report-tools > a { min-width:34px; min-height:30px; display:grid; place-items:center; padding:5px 8px; border:1px solid #ccddd9; border-radius:7px; color:var(--teal-dark); background:#fff; font-size:10px; font-weight:900; }
-.native-history-bar span { color:var(--muted); font-size:10px; text-align:right; }.native-report-tools > button { font-size:19px; line-height:1; }.native-report-tools > span { min-width:0; display:grid; line-height:1.1; }.native-report-tools > span b { font-size:11px; }.native-report-tools > span small { margin-top:3px; overflow:hidden; color:var(--muted); font-size:8px; text-overflow:ellipsis; white-space:nowrap; }
-.native-empty-state { min-height:calc(100% - 110px); display:grid; place-content:center; justify-items:center; text-align:center; }.native-empty-state > b { font-size:18px; }.native-empty-state > p { max-width:260px; color:var(--muted); font-size:12px; line-height:1.6; }.native-history-list { border-top:1px solid var(--line); }.native-history-list > a { min-height:82px; display:grid; grid-template-columns:68px minmax(0,1fr) 18px; gap:11px; align-items:center; border-bottom:1px solid var(--line); }.native-history-list > a > div { min-width:0; display:grid; gap:3px; }.native-history-list > a > div > b { font-size:13px; }.native-history-list small,.native-history-list time { color:var(--muted); font-size:9px; font-style:normal; }.native-history-list i { color:var(--teal-dark); font-style:normal; }
-.native-history-next { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; margin-top:16px; padding:13px 14px; border-left:3px solid var(--violet); background:#f5f2fa; }.native-history-next > div { min-width:0; }.native-history-next b { font-size:12px; }.native-history-next p { margin:4px 0 0; color:var(--muted); font-size:9px; line-height:1.45; }.native-history-next .native-primary { min-height:38px; margin:0; padding:8px 12px; font-size:10px; white-space:nowrap; }
-.native-type-hero { min-height:225px; display:grid; grid-template-columns:minmax(0,46%) minmax(0,54%); align-items:center; overflow:hidden; border-left:5px solid var(--teal); background:#e8f4f1; }
-.native-type-hero.analyst { border-color:#8059a5; background:#f2ecf7; }.native-type-hero.diplomat { border-color:#318b5e; background:#eaf5ee; }.native-type-hero.sentinel { border-color:#397e9b; background:#e9f2f6; }.native-type-hero.explorer { border-color:#bd8a29; background:#fbf3e2; }
-.native-type-hero > img { width:100%; height:100%; max-width:100%; object-fit:cover; object-position:center; }
-.native-type-hero > div { position:relative; z-index:1; min-width:0; display:grid; align-content:center; padding:15px 14px 15px 10px; }
-.native-type-hero small { color:var(--teal-dark); font-size:8px; font-weight:900; letter-spacing:.08em; }.native-type-hero strong { margin-top:5px; font-size:2.35rem; line-height:1; }.native-type-hero b { margin-top:7px; font-size:1rem; }.native-type-hero span { margin-top:4px; color:var(--muted); font-size:10px; }.native-type-hero p { margin:9px 0 0; color:#52605e; font-size:9px; line-height:1.45; }
-blockquote { margin:15px 0 0; padding:13px 14px; border-left:3px solid var(--violet); color:#4f5866; background:#f5f3fb; font-size:12px; line-height:1.55; }
-.native-list { margin:0; padding:0; list-style:none; border-top:1px solid var(--line); }.native-list li { padding:13px 4px; border-bottom:1px solid var(--line); font-size:13px; line-height:1.5; }
-.native-reading { min-height:calc(100% - 120px); display:flex; flex-direction:column; justify-content:center; }.native-reading > p { color:#37414e; font-size:1rem; line-height:1.9; }
-.native-reading-list article { padding:15px 3px; border-bottom:1px solid var(--line); }.native-reading-list h2 { margin:0 0 7px; font-size:15px; }.native-reading-list p { margin:0; color:var(--muted); font-size:12px; line-height:1.65; }
-.native-pair-form { display:grid; gap:14px; margin-top:24px; }.native-pair-form label { display:grid; gap:7px; color:var(--muted); font-size:11px; font-weight:800; }.native-pair-form select { width:100%; min-height:48px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; color:var(--ink); background:#f8faf8; font-weight:850; }.native-pair-form > span { text-align:center; color:var(--teal); font-weight:900; }
-.native-pair-hero { min-height:190px; display:grid; grid-template-columns:1fr auto 1fr; gap:8px; place-items:center; overflow:hidden; background:linear-gradient(110deg,#eaf4f1,#f2effa); }.native-pair-hero div { min-width:0; display:grid; justify-items:center; gap:3px; }.native-pair-avatar { width:86px; height:86px; object-fit:cover; }.native-pair-hero b { font-size:1.25rem; }.native-pair-hero span { color:var(--muted); font-size:9px; }.native-pair-hero > strong { width:52px; height:52px; display:grid; place-items:center; color:#fff; background:var(--teal); font-size:1.35rem; }
-.native-score-list article,.native-score-list button,.native-dimension-list article,.native-dimension-list button { width:100%; padding:13px 3px; border:0; border-bottom:1px solid var(--line); color:inherit; background:transparent; text-align:left; }.native-score-list :is(article,button) > div,.native-dimension-list :is(article,button) > div { display:flex; justify-content:space-between; align-items:center; }.native-score-list strong,.native-dimension-list strong { color:var(--teal-dark); }.native-score-list i,.native-dimension-list i { height:5px; display:block; margin-top:9px; overflow:hidden; background:#e9eeec; }.native-score-list i span,.native-dimension-list i span { height:100%; display:block; background:linear-gradient(90deg,var(--teal),var(--violet)); }.native-metric-link { cursor:pointer; }.native-metric-link strong { display:flex; gap:6px; align-items:center; }.native-metric-link strong small { color:var(--muted); font-size:8px; font-weight:750; }
-.native-result-hero { min-height:166px; display:grid; grid-template-columns:108px minmax(0,1fr) 56px; gap:10px; align-items:center; overflow:hidden; padding:12px 12px 8px 4px; background:#e8f4f1; }.native-result-avatar { width:100%; max-width:100%; aspect-ratio:1; object-fit:cover; }.native-result-hero div { min-width:0; display:grid; gap:3px; }.native-result-hero small { color:var(--teal-dark); font-size:9px; font-weight:900; }.native-result-hero strong { font-size:2rem; }.native-result-hero span { color:var(--muted); font-size:10px; }.native-confidence { width:54px; height:54px; display:grid; place-content:center; gap:1px; padding:0; border:0; color:#fff; background:var(--teal); font-style:normal; }.native-confidence b { font-size:1rem; }.native-confidence small { color:rgba(255,255,255,.82); font-size:7px; }.native-avatar-story { margin:10px 0 7px; color:#52605e; font-size:10px; line-height:1.5; }.native-saved-note { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:10px; padding:8px 10px; color:#29675e; background:#e8f4f1; font-size:9px; font-weight:800; }.native-saved-note a { color:var(--teal-dark); font-weight:900; }.native-dimension-explanations article { scroll-margin-top:8px; }.native-dimension-explanations article > strong { display:block; margin-bottom:7px; color:var(--teal-dark); font-size:11px; }.native-dimension-explanations article > small { display:block; margin-top:8px; color:#7b8582; font-size:9px; line-height:1.5; }
-.native-export-row { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:14px; }.native-export-row a,.native-export-row button { min-height:42px; display:grid; place-items:center; border:1px solid #bfd6d1; border-radius:8px; color:var(--teal-dark); background:#eef7f4; font-weight:850; }.native-export-row form { margin:0; }
-.native-report-continuous { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px 10px; align-items:center; margin-top:10px; padding:12px 14px; border-left:3px solid var(--violet); background:#f2eef9; }.native-report-continuous b { font-size:13px; }.native-report-continuous span { grid-column:1; color:var(--muted); font-size:9px; }.native-report-continuous i { grid-column:2; grid-row:1 / 3; color:var(--teal-dark); font-size:9px; font-style:normal; font-weight:900; }
-.native-subtitle { margin:19px 0 9px; font-size:15px; }.native-note { color:var(--muted); font-size:10px; line-height:1.5; }
-
-body.native-assessment { grid-template-rows:58px 4px minmax(0,1fr); background:#fff; }
-.assessment-top { display:grid; grid-template-columns:52px minmax(0,1fr) 70px; align-items:center; padding:7px 12px; border-bottom:1px solid var(--line); }.assessment-top > a { font-size:22px; }.assessment-top > div { display:grid; justify-items:center; line-height:1.1; }.assessment-top small { color:var(--teal-dark); font-size:9px; font-weight:900; }.assessment-top b { margin-top:4px; font-size:13px; }.assessment-top > strong { justify-self:end; display:grid; justify-items:end; gap:1px; font-size:11px; line-height:1; }.assessment-top > strong span { font-size:15px; }.assessment-top > strong i { font-size:18px; font-style:normal; }.assessment-top > strong small { font-size:8px; }
-.assessment-progress { overflow:hidden; background:#e9eeec; }.assessment-progress span { height:100%; display:block; width:0; background:linear-gradient(90deg,var(--teal),var(--violet)); transition:width .2s; }
-.native-assessment-memory { position:absolute; z-index:3; top:55px; left:50%; max-width:calc(100% - 28px); padding:5px 10px; color:#29675e; background:#e8f4f1; border:1px solid #c9dfda; font-size:9px; font-weight:850; transform:translateX(-50%); white-space:nowrap; }
-.assessment-form { min-height:0; display:grid; grid-template-rows:minmax(0,1fr) 62px; overflow:hidden; }.native-question { min-width:0; min-height:0; margin:0; padding:16px; overflow-y:auto; border:0; background:#fff; }.native-question[hidden] { display:none; }.native-question.forward { animation:native-forward .2s both; }.native-question.back { animation:native-back .2s both; }
-.native-question legend { width:100%; display:grid; gap:4px; }.native-question legend small { color:var(--teal-dark); font-size:10px; font-weight:900; }.native-question legend em { color:var(--muted); font-size:10px; font-style:normal; }.native-question legend b { margin-top:4px; font-size:1.15rem; line-height:1.25; }
-.native-poles { display:grid; gap:7px; margin-top:14px; }.native-poles article { min-height:62px; display:grid; grid-template-columns:30px minmax(0,1fr); gap:9px; align-items:center; padding:10px; border-left:3px solid var(--teal); background:#f1f5f3; }.native-poles article:last-child { border-color:var(--violet); background:#f5f2fb; }.native-poles article span { width:28px; height:28px; display:grid; place-items:center; color:#fff; background:var(--teal); font-size:11px; font-weight:900; }.native-poles article:last-child span { background:var(--violet); }.native-poles p { margin:0; font-size:12px; line-height:1.45; }.native-poles > i { color:var(--muted); font-size:9px; font-style:normal; text-align:center; }
-.native-scale { display:grid; grid-template-columns:repeat(7,1fr); margin-top:15px; }.native-scale .dot-option { min-width:0; display:grid; place-items:center; }.native-scale input { position:absolute; opacity:0; }.native-scale .dot-option span { width:24px; height:24px; display:grid; place-items:center; border:2px solid #aebbb7; border-radius:50%; color:transparent; font-size:0; }.native-scale .strong span { width:31px; height:31px; }.native-scale .medium span { width:27px; height:27px; }.native-scale .left span { border-color:var(--teal); }.native-scale .right span { border-color:var(--violet); }.native-scale input:checked + span { border-width:7px; background:#fff; }.native-scale small { display:none; }.native-scale-caption { display:grid; grid-template-columns:1fr 1fr 1fr; margin-top:6px; color:var(--muted); font-size:8px; }.native-scale-caption span:nth-child(2){text-align:center}.native-scale-caption span:last-child{text-align:right}
-.assessment-actions { display:grid; grid-template-columns:82px minmax(0,1fr) 96px; gap:7px; align-items:center; padding:8px 10px; border-top:1px solid var(--line); background:#fff; }.assessment-actions button { min-height:42px; border:1px solid var(--line); border-radius:8px; color:var(--ink); background:#f6f8f6; font-size:11px; font-weight:850; }.assessment-actions button.primary { border:0; color:#fff; background:var(--teal); }.assessment-actions button:disabled { opacity:.35; }.assessment-actions p { overflow:hidden; margin:0; color:var(--muted); font-size:9px; text-align:center; text-overflow:ellipsis; white-space:nowrap; }
-@media (max-height:650px) { .native-home-hero { flex-basis:118px; padding:12px 16px; }.native-home-hero h1 { margin:6px 0; font-size:1.45rem; }.native-home-title { flex-basis:39px; }.native-window { padding-block:12px; }.native-question { padding-block:10px; }.native-poles { margin-top:9px; }.native-poles article { min-height:52px; padding:7px 9px; }.native-scale { margin-top:9px; } }
-@media (min-width:720px) {
-  body:not(.native-assessment) {
-    grid-template-columns:92px minmax(0,1fr);
-    grid-template-rows:68px minmax(0,1fr);
-    background:#edf2f0;
-  }
-  .native-topbar {
-    grid-column:1 / -1;
-    grid-row:1;
-    padding:9px 26px;
-    background:#fbfcfb;
-  }
-  .native-brand { gap:11px; }
-  .native-brand img { width:40px; height:40px; }
-  .native-brand b { font-size:18px; }
-  .native-brand small { font-size:10px; }
-  .native-info { width:38px; height:38px; border-radius:10px; }
-  .native-main {
-    grid-column:2;
-    grid-row:2;
-    padding:18px 22px 22px;
-  }
-  .native-tabbar {
-    grid-column:1;
-    grid-row:2;
-    grid-template-columns:1fr;
-    grid-template-rows:repeat(4,minmax(0,1fr));
-    padding:14px 8px;
-    border-top:0;
-    border-right:1px solid var(--line);
-    background:#f8faf9;
-  }
-  .native-tabbar a {
-    grid-template-rows:34px auto;
-    align-content:center;
-    gap:6px;
-    padding:10px 4px;
-    border-radius:10px;
-  }
-  .native-tabbar i { font-size:25px; }
-  .native-tabbar span { font-size:11px; }
-  .native-tabbar a.active { background:#e5f1ee; }
-  .native-tabbar a.active:before { top:14px; bottom:14px; left:-8px; width:4px; height:auto; }
-  .native-deck {
-    border:1px solid #d3dfdc;
-    border-radius:12px;
-    background:#fff;
-    box-shadow:0 1px 2px rgba(31,38,51,.06);
-  }
-  .native-window { padding:26px 30px; }
-  .native-window-head h1 { font-size:clamp(2rem,4vw,2.65rem); }
-  .native-window:has(.native-home-hero) { padding:18px; }
-  .native-home-state {
-    display:grid;
-    grid-template-columns:minmax(250px,.82fr) minmax(340px,1.18fr);
-    grid-template-rows:64px minmax(0,1fr);
-    column-gap:20px;
-  }
-  .native-home-hero {
-    grid-column:1;
-    grid-row:1 / 3;
-    display:flex;
-    flex:none;
-    flex-direction:column;
-    justify-content:center;
-    padding:30px;
-    border-left-width:5px;
-  }
-  .native-home-hero h1 { margin:12px 0 14px; font-size:2rem; }
-  .native-home-hero p { max-width:260px; font-size:12px; line-height:1.6; }
-  .native-home-title {
-    grid-column:2;
-    grid-row:1;
-    flex:none;
-    padding:8px 4px 12px;
-  }
-  .native-home-title b { font-size:18px; }
-  .native-home-title span,.native-home-title a { font-size:10px; }
-  .native-depth-list {
-    grid-column:2;
-    grid-row:2;
-    grid-template-rows:repeat(4,minmax(0,1fr));
-  }
-  .native-depth-list a {
-    grid-template-columns:64px minmax(0,1fr) auto;
-    gap:14px;
-    padding:10px 8px;
-  }
-  .native-depth-list > a > strong { font-size:2rem; }
-  .native-depth-list b { font-size:15px; }
-  .native-depth-list small { font-size:10px; }
-  .native-member-home {
-    display:grid;
-    grid-template-columns:minmax(250px,.82fr) minmax(340px,1.18fr);
-    grid-template-rows:42px 58px minmax(0,1fr);
-    column-gap:20px;
-  }
-  .native-member-home.complete { grid-template-rows:42px 58px minmax(0,1fr) 116px; }
-  .native-active-account { grid-column:1 / -1; grid-row:1; }
-  .native-member-card {
-    grid-column:1;
-    grid-row:2 / 4;
-    height:100%;
-    grid-template-columns:1fr;
-    grid-template-rows:minmax(0,1fr) auto 44px;
-  }
-  .native-member-home.complete .native-member-card { grid-row:2 / 5; }
-  .native-member-avatar-link { grid-column:1; grid-row:1; width:100%; height:100%; min-height:0; }
-  .native-member-card > div { grid-column:1; grid-row:2; padding:16px 18px; }
-  .native-member-card > a:not(.native-member-avatar-link) { grid-column:1; grid-row:3; padding:0 18px; }
-  .native-member-card + .native-home-title { grid-column:2; grid-row:2; }
-  .native-member-depths { grid-column:2; grid-row:3; }
-  .native-continuous-card { grid-column:2; grid-row:4; }
-  .native-type-list {
-    display:grid;
-    grid-template-columns:repeat(2,minmax(0,1fr));
-    border-left:1px solid var(--line);
-  }
-  .native-type-list > a { padding:6px 12px; border-right:1px solid var(--line); }
-  .native-action-list,.native-reading-list {
-    display:grid;
-    grid-template-columns:repeat(2,minmax(0,1fr));
-    border-left:1px solid var(--line);
-  }
-  .native-action-list a,.native-reading-list article { padding-inline:14px; border-right:1px solid var(--line); }
-  .native-avatar-preview { min-height:250px; }
-  .native-type-hero { min-height:280px; }
-
-  body.native-assessment {
-    grid-template-columns:minmax(0,1fr);
-    grid-template-rows:68px 5px minmax(0,1fr);
-    padding:18px 0 22px;
-    background:#edf2f0;
-  }
-  .assessment-top,.assessment-progress,.assessment-form {
-    width:min(720px,calc(100% - 48px));
-    justify-self:center;
-  }
-  .assessment-top {
-    padding:10px 18px;
-    border:1px solid var(--line);
-    border-bottom:0;
-    border-radius:12px 12px 0 0;
-    background:#fff;
-  }
-  .assessment-progress { border-inline:1px solid var(--line); }
-  .assessment-form {
-    border:1px solid var(--line);
-    border-top:0;
-    border-radius:0 0 12px 12px;
-    background:#fff;
-    box-shadow:0 1px 2px rgba(31,38,51,.06);
-  }
-  .native-question { padding:32px 42px; }
-  .native-question legend b { margin-top:8px; font-size:1.45rem; line-height:1.35; }
-  .native-poles {
-    grid-template-columns:minmax(0,1fr) 34px minmax(0,1fr);
-    align-items:stretch;
-    gap:12px;
-    margin-top:24px;
-  }
-  .native-poles article { min-height:108px; padding:16px; }
-  .native-poles > i { display:grid; place-items:center; }
-  .native-scale { max-width:590px; margin:30px auto 0; }
-  .native-scale .dot-option span { width:30px; height:30px; }
-  .native-scale .medium span { width:35px; height:35px; }
-  .native-scale .strong span { width:40px; height:40px; }
-  .native-scale-caption { max-width:590px; margin:10px auto 0; font-size:10px; }
-  .assessment-actions { padding:10px 14px; }
-}
-@media (prefers-reduced-motion:reduce) { * { animation:none!important; transition:none!important; } }
-"#;

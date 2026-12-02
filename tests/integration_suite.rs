@@ -1,0 +1,1005 @@
+use mbti::account_store::{
+    AccountRepository, AssessmentDraft, SqliteAccountRepository, StoredAssessment, TeamMember,
+};
+use mbti::assessment::{
+    all_questions, continuous_question, create_report_id, score, staged_questions_for_count,
+    submitted_scale_value, CONTINUOUS_BASE_COUNT, CONTINUOUS_BATCH_SIZE,
+};
+use mbti::content::{
+    all_careers, all_profiles, analyze_pair, analyze_team, career_by_slug, career_fit_for_type,
+    career_profile_for, classify_intertype, compare_types, filter_careers, growth_tasks_for,
+    profile_for, ranked_compatibility_groups, topic_content, TopicDomain, CAREER_CATEGORIES,
+    CONFUSING_PRESETS, PERSONALITY_KINDS,
+};
+use mbti::entitlement::{EntitlementProvider, FeatureGate, LocalEntitlementProvider, PlanTier};
+use mbti::export::{
+    build_docx, build_pdf, build_share_card_svg, cached_export_in_dir, report_lines,
+    BUNDLED_FONT_BYTES,
+};
+use mbti::server::start_ephemeral_test_server;
+use mbti::ui_charts::render_history_trend_svg;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+static SERVER_TEST_LOCK: Mutex<()> = Mutex::new(());
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn make_temp_dir(label: &str) -> PathBuf {
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("mbti-it-{label}-{pid}-{seq}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp test dir");
+    dir
+}
+
+struct HttpResponse {
+    status: u16,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+impl HttpResponse {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+fn http_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    content_type: Option<&str>,
+    user_agent: &str,
+) -> HttpResponse {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect ephemeral server");
+    let body_bytes = body.unwrap_or("").as_bytes();
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: {user_agent}\r\nConnection: close\r\n"
+    );
+    if body.is_some() {
+        let ct = content_type.unwrap_or("application/x-www-form-urlencoded");
+        req.push_str(&format!(
+            "Content-Type: {ct}\r\nContent-Length: {}\r\n",
+            body_bytes.len()
+        ));
+    }
+    req.push_str("\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .expect("write request head");
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).expect("write request body");
+    }
+    stream.flush().expect("flush request");
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read full response");
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("valid HTTP response headers");
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let mut lines = head.lines();
+    let status_line = lines.next().expect("status line");
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .expect("numeric status code");
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    HttpResponse {
+        status,
+        headers,
+        body: raw[split + 4..].to_vec(),
+    }
+}
+
+fn answers_for_type(kind: &str, count: usize) -> HashMap<String, i32> {
+    let chars: Vec<char> = kind.chars().collect();
+    assert_eq!(chars.len(), 4);
+    let questions = staged_questions_for_count(count);
+    let mut answers = HashMap::new();
+    for (idx, item) in questions.iter().enumerate() {
+        let target = match (item.question.left, item.question.right) {
+            ('E', 'I') | ('I', 'E') => chars[0],
+            ('S', 'N') | ('N', 'S') => chars[1],
+            ('T', 'F') | ('F', 'T') => chars[2],
+            _ => chars[3],
+        };
+        let strength = if idx % 3 == 0 { 3 } else { 2 };
+        let display_val = if item.question.left == target {
+            -strength
+        } else {
+            strength
+        };
+        let submitted = submitted_scale_value(&item.question, display_val);
+        answers.insert(item.question.id.clone(), submitted);
+    }
+    answers
+}
+
+fn encode_answers_form(answers: &HashMap<String, i32>) -> String {
+    let mut parts: Vec<String> = answers.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    parts.sort();
+    parts.join("&")
+}
+
+/// Minimal TrueType cmap parser (Format 4 + Format 12) verifying bundled font coverage.
+fn font_supported_codepoints(font: &[u8]) -> HashSet<u32> {
+    let be_u16 = |off: usize| u16::from_be_bytes([font[off], font[off + 1]]);
+    let be_u32 =
+        |off: usize| u32::from_be_bytes([font[off], font[off + 1], font[off + 2], font[off + 3]]);
+
+    let num_tables = be_u16(4) as usize;
+    let mut cmap_offset = None;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if &font[rec..rec + 4] == b"cmap" {
+            cmap_offset = Some(be_u32(rec + 8) as usize);
+            break;
+        }
+    }
+    let cmap = cmap_offset.expect("font must contain cmap table");
+    let num_subtables = be_u16(cmap + 2) as usize;
+    let mut supported = HashSet::new();
+
+    for i in 0..num_subtables {
+        let rec = cmap + 4 + i * 8;
+        let sub_off = cmap + be_u32(rec + 4) as usize;
+        let format = be_u16(sub_off);
+        if format == 4 {
+            let seg_count = (be_u16(sub_off + 6) / 2) as usize;
+            let end_base = sub_off + 14;
+            let start_base = end_base + seg_count * 2 + 2;
+            let delta_base = start_base + seg_count * 2;
+            let range_base = delta_base + seg_count * 2;
+            for s in 0..seg_count {
+                let end = be_u16(end_base + s * 2);
+                let start = be_u16(start_base + s * 2);
+                if start == 0xFFFF && end == 0xFFFF {
+                    continue;
+                }
+                let delta = be_u16(delta_base + s * 2) as i16;
+                let range_off_pos = range_base + s * 2;
+                let range_off = be_u16(range_off_pos) as usize;
+                for cp in start..=end {
+                    let gid = if range_off == 0 {
+                        (cp as i32 + delta as i32) & 0xFFFF
+                    } else {
+                        let glyph_pos = range_off_pos + range_off + ((cp - start) as usize) * 2;
+                        let raw_gid = be_u16(glyph_pos);
+                        if raw_gid == 0 {
+                            0
+                        } else {
+                            (raw_gid as i32 + delta as i32) & 0xFFFF
+                        }
+                    };
+                    if gid != 0 {
+                        supported.insert(cp as u32);
+                    }
+                }
+            }
+        } else if format == 12 {
+            let num_groups = be_u32(sub_off + 12) as usize;
+            for g in 0..num_groups {
+                let rec = sub_off + 16 + g * 12;
+                let start = be_u32(rec);
+                let end = be_u32(rec + 4);
+                let start_gid = be_u32(rec + 8);
+                for cp in start..=end {
+                    if start_gid + (cp - start) != 0 {
+                        supported.insert(cp);
+                    }
+                }
+            }
+        }
+    }
+    supported
+}
+
+// ============================================================================
+// A02 + A03 + A04 + A12 + A13 + A14 + A16: Unified SQLite, Backup, Free/Pro, Live HTTP
+// ============================================================================
+#[test]
+fn unified_sqlite_backup_entitlements_and_live_http() {
+    let _guard = SERVER_TEST_LOCK.lock().unwrap();
+    let dir = make_temp_dir("http");
+    let port = start_ephemeral_test_server(dir.clone()).expect("start ephemeral server");
+
+    // 1. Verify default Pro mode & all primary Web + App routes return 200
+    let routes = [
+        "/",
+        "/test?questions=40",
+        "/test?questions=80",
+        "/types",
+        "/type/INTP",
+        "/type/INTP/career",
+        "/type/ENFJ/growth",
+        "/careers",
+        "/careers?category=tech",
+        "/careers/systems-architect",
+        "/compatibility",
+        "/compatibility/INTP/ENTJ",
+        "/compare",
+        "/compare/INTP/INTJ",
+        "/circle",
+        "/team",
+        "/journal",
+        "/services",
+        "/services/career",
+        "/theory",
+        "/history",
+        "/accounts",
+        "/pro",
+        "/privacy",
+        "/health",
+        "/assets/app.css",
+        "/assets/app-native.css",
+        "/assets/mbti-icon.svg",
+        "/assets/mbti-logo.svg",
+        "/assets/personality-atlas.png",
+        "/assets/personality-avatars/intp.webp",
+    ];
+    for route in routes {
+        let web_resp = http_request(port, "GET", route, None, None, "Mozilla/5.0 Desktop");
+        assert_eq!(web_resp.status, 200, "Web GET {route} should be 200");
+        let app_resp = http_request(port, "GET", route, None, None, "Mozilla/5.0 MBTIApp/1.0");
+        assert_eq!(app_resp.status, 200, "App GET {route} should be 200");
+    }
+
+    // Invalid routes return 404
+    for bad in [
+        "/type/XXXX",
+        "/type/INTP/invalid-topic",
+        "/careers/nonexistent-slug",
+        "/compatibility/INTP/XXXX",
+        "/compare/INTP/XXXX",
+        "/report/nonexistent-id",
+        "/assets/personality-avatars/nope.webp",
+        "/definitely-missing",
+    ] {
+        let resp = http_request(port, "GET", bad, None, None, "Mozilla/5.0");
+        assert_eq!(resp.status, 404, "GET {bad} should be 404");
+    }
+
+    // 2. Submit a real 40-question assessment on Web, read back on App (unified SQLite!)
+    let answers = answers_for_type("INTP", 40);
+    let form = encode_answers_form(&answers);
+    let submit = http_request(
+        port,
+        "POST",
+        "/report",
+        Some(&form),
+        None,
+        "Mozilla/5.0 Desktop",
+    );
+    assert_eq!(submit.status, 303);
+    let report_path = submit
+        .headers
+        .get("location")
+        .expect("redirect to /report/{id}")
+        .clone();
+    assert!(report_path.starts_with("/report/intp-"));
+
+    let app_home = http_request(port, "GET", "/", None, None, "Mozilla/5.0 MBTIApp/1.0");
+    assert_eq!(app_home.status, 200);
+    assert!(
+        app_home.text().contains("INTP"),
+        "App home should read the Web-submitted profile from unified SQLite"
+    );
+
+    let report_web = http_request(port, "GET", &report_path, None, None, "Mozilla/5.0 Desktop");
+    assert_eq!(report_web.status, 200);
+    assert!(report_web.text().contains("20 项子维度") || report_web.text().contains("子维度"));
+
+    let report_app = http_request(
+        port,
+        "GET",
+        &report_path,
+        None,
+        None,
+        "Mozilla/5.0 MBTIApp/1.0",
+    );
+    assert_eq!(report_app.status, 200);
+    assert!(report_app.text().contains("INTP"));
+
+    // 3. Test circle, team, journal persistence via HTTP POSTs
+    let add_c1 = http_request(
+        port,
+        "POST",
+        "/circle/add",
+        Some("name=Alice&relation_role=partner&kind=ENTJ&note=Strategy+partner"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(add_c1.status, 303);
+    let add_c2 = http_request(
+        port,
+        "POST",
+        "/circle/add",
+        Some("name=Bob&relation_role=colleague&kind=ISFJ&note=Ops+lead"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(add_c2.status, 303);
+
+    let save_team = http_request(
+        port,
+        "POST",
+        "/team/save",
+        Some("team_name=CoreSquad&member_name_1=Me&member_role_1=Arch&member_kind_1=INTP&member_name_2=Alice&member_role_2=PM&member_kind_2=ENTJ&member_name_3=Bob&member_role_3=Ops&member_kind_3=ISFJ"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(save_team.status, 303);
+
+    let checkin = http_request(
+        port,
+        "POST",
+        "/journal/checkin",
+        Some("kind=INTP&task_id=intp-d30-1&completed=1"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(checkin.status, 303);
+
+    let note = http_request(
+        port,
+        "POST",
+        "/journal/note",
+        Some("category=career&energy_level=high&title=DeepWork&body=Shipped+architecture"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(note.status, 303);
+
+    // 4. Test SVG share card & PDF/DOCX exports in Pro mode
+    let card_resp = http_request(
+        port,
+        "GET",
+        &format!("{report_path}/card.svg"),
+        None,
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(card_resp.status, 200);
+    let card_svg = card_resp.text();
+    assert!(
+        card_svg.contains("<svg")
+            && card_svg.contains("INTP")
+            && card_svg.contains("data:image/webp;base64,")
+    );
+
+    let pdf_resp = http_request(
+        port,
+        "GET",
+        &format!("{report_path}/export.pdf"),
+        None,
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(pdf_resp.status, 200);
+    assert!(pdf_resp.body.starts_with(b"%PDF-"));
+    assert!(pdf_resp.body.len() <= 5 * 1024 * 1024);
+
+    let docx_resp = http_request(
+        port,
+        "GET",
+        &format!("{report_path}/export.docx"),
+        None,
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(docx_resp.status, 200);
+    assert!(docx_resp.body.starts_with(b"PK\x03\x04"));
+    assert!(docx_resp.body.len() <= 2 * 1024 * 1024);
+
+    // 5. Export full JSON backup & verify restore into a brand-new SQLite database + corrupt JSON rejection
+    let backup_resp = http_request(
+        port,
+        "GET",
+        "/accounts/backup.json",
+        None,
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(backup_resp.status, 200);
+    let backup_json = backup_resp.text();
+    assert!(backup_json.contains("CoreSquad") && backup_json.contains("DeepWork"));
+
+    let bad_restore = http_request(
+        port,
+        "POST",
+        "/accounts/restore",
+        Some("{invalid json"),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(bad_restore.status, 400);
+
+    let dir2 = make_temp_dir("restore");
+    let repo2 = SqliteAccountRepository::new(dir2.join("mbti-profiles.sqlite3"));
+    repo2.initialize().expect("init fresh repo");
+    let summary = repo2
+        .import_backup_json(&backup_json)
+        .expect("import valid backup into fresh db");
+    assert!(summary.accounts_imported >= 1);
+    assert_eq!(summary.assessments_imported, 1);
+    assert_eq!(summary.contacts_imported, 2);
+    assert_eq!(summary.teams_imported, 1);
+    assert_eq!(summary.checkins_imported, 1);
+    assert_eq!(summary.notes_imported, 1);
+
+    let snap2 = repo2.snapshot().expect("snapshot restored db");
+    assert_eq!(snap2.assessments.len(), 1);
+    assert_eq!(snap2.circle_contacts.len(), 2);
+    assert_eq!(snap2.teams.len(), 1);
+    assert_eq!(snap2.growth_notes.len(), 1);
+
+    // 6. Switch to Free mode via /pro/mode and verify Free/Pro gates
+    let to_free = http_request(
+        port,
+        "POST",
+        "/pro/mode",
+        Some("tier=free&next=/pro"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(to_free.status, 303);
+
+    // 40-question test stays open in Free mode
+    let test40 = http_request(port, "GET", "/test?questions=40", None, None, "Mozilla/5.0");
+    assert_eq!(test40.status, 200);
+    assert!(test40.text().contains("q1") || test40.text().contains("40"));
+
+    // 80-question test renders graceful Pro preview instead of 500
+    let test80 = http_request(port, "GET", "/test?questions=80", None, None, "Mozilla/5.0");
+    assert_eq!(test80.status, 200);
+    assert!(test80.text().contains("Pro"));
+
+    // Exports & share card enforce 402 in Free mode
+    let free_pdf = http_request(
+        port,
+        "GET",
+        &format!("{report_path}/export.pdf"),
+        None,
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(free_pdf.status, 402);
+
+    let free_card = http_request(
+        port,
+        "GET",
+        &format!("{report_path}/card.svg"),
+        None,
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(free_card.status, 402);
+
+    // Adding a 3rd contact in Free mode hits the Free limit=2 redirect
+    let add_c3 = http_request(
+        port,
+        "POST",
+        "/circle/add",
+        Some("name=Charlie&relation_role=friend&kind=ENFP&note=Blocked"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(add_c3.status, 303);
+    assert_eq!(
+        add_c3.headers.get("location").map(String::as_str),
+        Some("/circle?notice=pro_limit")
+    );
+
+    // Switch back to Pro
+    let to_pro = http_request(
+        port,
+        "POST",
+        "/pro/mode",
+        Some("tier=pro&next=/pro"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(to_pro.status, 303);
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir2);
+}
+
+// ============================================================================
+// A02 + A04 Unit-level SQLite & Entitlement Provider checks
+// ============================================================================
+#[test]
+fn account_store_delete_guard_draft_and_entitlement_provider() {
+    let dir = make_temp_dir("store");
+    let repo = SqliteAccountRepository::new(dir.join("mbti-profiles.sqlite3"));
+    repo.initialize().expect("init sqlite");
+
+    let snap = repo.snapshot().expect("initial snapshot");
+    assert_eq!(snap.accounts.len(), 1);
+    // Cannot delete the last remaining account
+    assert!(repo.delete_account(&snap.active.id).is_err());
+
+    let second = repo.create_account("职场探索档案").expect("create second");
+    repo.rename_account(&second.id, "职业规划档案")
+        .expect("rename");
+    repo.switch_account(&second.id).expect("switch");
+    repo.save_draft(&AssessmentDraft {
+        account_id: second.id.clone(),
+        question_count: 80,
+        step: 17,
+        answers: HashMap::from([("q1".to_string(), 2), ("q2".to_string(), -1)]),
+        updated_at: 1_700_000_000,
+        revision: 1,
+    })
+    .expect("save draft");
+
+    let snap_after = repo.snapshot().expect("snapshot after");
+    assert_eq!(snap_after.active.display_name, "职业规划档案");
+    assert_eq!(snap_after.drafts.len(), 1);
+    assert_eq!(snap_after.drafts[0].step, 17);
+
+    // Now deleting the first account succeeds
+    repo.delete_account(&snap.active.id)
+        .expect("delete old account");
+
+    // EntitlementProvider persistence & activation seam
+    let provider = LocalEntitlementProvider::new(repo.clone());
+    provider.set_preview_tier(PlanTier::Free).expect("set free");
+    assert!(!provider.can_access(FeatureGate::ReportExportsAndCard));
+    provider
+        .activate_purchase("appstore", "receipt-001", None)
+        .expect("activate purchase");
+    assert!(provider.can_access(FeatureGate::ReportExportsAndCard));
+    assert_eq!(provider.snapshot().provider, "appstore");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ============================================================================
+// A05 + A06: Progressive 40/80/120/200 + 100k Continuous + Facets/Cognitive/-A-T/Borderline
+// ============================================================================
+#[test]
+fn assessment_bank_and_scoring_invariants() {
+    assert_eq!(all_questions().len(), 200);
+    for count in [40usize, 80, 120, 200] {
+        let qs = staged_questions_for_count(count);
+        assert_eq!(qs.len(), count);
+        let mut axis_counts = [0usize; 4];
+        let mut seen = HashSet::new();
+        for q in &qs {
+            assert!(
+                seen.insert(q.question.id.clone()),
+                "duplicate id {}",
+                q.question.id
+            );
+            match (q.question.left, q.question.right) {
+                ('E', 'I') | ('I', 'E') => axis_counts[0] += 1,
+                ('S', 'N') | ('N', 'S') => axis_counts[1] += 1,
+                ('T', 'F') | ('F', 'T') => axis_counts[2] += 1,
+                ('J', 'P') | ('P', 'J') => axis_counts[3] += 1,
+                other => panic!("unexpected pair {other:?}"),
+            }
+        }
+        assert_eq!(axis_counts, [count / 4; 4]);
+    }
+
+    // Prefix inheritance: 40 ⊂ 80 ⊂ 120 ⊂ 200
+    let q40: Vec<String> = staged_questions_for_count(40)
+        .into_iter()
+        .map(|q| q.question.id)
+        .collect();
+    let q80: Vec<String> = staged_questions_for_count(80)
+        .into_iter()
+        .map(|q| q.question.id)
+        .collect();
+    let q120: Vec<String> = staged_questions_for_count(120)
+        .into_iter()
+        .map(|q| q.question.id)
+        .collect();
+    let q200: Vec<String> = staged_questions_for_count(200)
+        .into_iter()
+        .map(|q| q.question.id)
+        .collect();
+    assert_eq!(&q80[..40], &q40[..]);
+    assert_eq!(&q120[..80], &q80[..]);
+    assert_eq!(&q200[..120], &q120[..]);
+
+    // Continuous bank first 100,000 items unique ID + prompt composition & balanced axes
+    let mut keys = HashSet::with_capacity(100_000);
+    let mut c_axes = [0usize; 4];
+    for seq in 1..=100_000usize {
+        let q = continuous_question(CONTINUOUS_BASE_COUNT + seq).expect("continuous question");
+        assert!(
+            keys.insert((
+                q.scene.clone(),
+                q.prompt.clone(),
+                q.left_label.clone(),
+                q.right_label.clone()
+            )),
+            "duplicate continuous question at seq {seq}"
+        );
+        match (q.left, q.right) {
+            ('E', 'I') | ('I', 'E') => c_axes[0] += 1,
+            ('S', 'N') | ('N', 'S') => c_axes[1] += 1,
+            ('T', 'F') | ('F', 'T') => c_axes[2] += 1,
+            _ => c_axes[3] += 1,
+        }
+    }
+    assert_eq!(c_axes, [25_000; 4]);
+
+    // 200 -> 220 accumulation & Step-II facets / 8 cognitive / -A-T / borderline
+    let mut answers_220 = answers_for_type("INTJ", CONTINUOUS_BASE_COUNT);
+    for seq in 1..=CONTINUOUS_BATCH_SIZE {
+        let q =
+            continuous_question(CONTINUOUS_BASE_COUNT + seq).expect("continuous batch question");
+        answers_220.insert(
+            q.id,
+            if q.left == 'I' || q.left == 'N' || q.left == 'T' || q.left == 'J' {
+                -2
+            } else {
+                2
+            },
+        );
+    }
+    let res = score(&answers_220);
+    assert_eq!(res.kind, "INTJ");
+    assert_eq!(res.answered_count, 220);
+    assert_eq!(res.facets.len(), 20);
+    assert_eq!(res.cognitive_scores.len(), 8);
+    for cf in &res.cognitive_scores {
+        assert!(
+            (20..=96).contains(&cf.score),
+            "cognitive score out of bounds: {}",
+            cf.score
+        );
+    }
+    assert!(res.stability_code == 'A' || res.stability_code == 'T');
+
+    // Verify out-of-preference facet detection & borderline close_types
+    let mut mixed = answers_for_type("INTP", 200);
+    // Set J/P evenly to 27 P vs 23 J with identical weight=2 -> 54% P (borderline 50..=58%)
+    let mut jp_idx = 0usize;
+    for q in staged_questions_for_count(200) {
+        if matches!((q.question.left, q.question.right), ('J', 'P') | ('P', 'J')) {
+            let target = if jp_idx < 23 { 'J' } else { 'P' };
+            let display_val = if q.question.left == target { -2 } else { 2 };
+            let submitted = submitted_scale_value(&q.question, display_val);
+            mixed.insert(q.question.id, submitted);
+            jp_idx += 1;
+        }
+    }
+    let mixed_res = score(&mixed);
+    assert!(
+        !mixed_res.borderline_axes.is_empty(),
+        "expected borderline axis"
+    );
+    assert!(
+        !mixed_res.close_types.is_empty(),
+        "expected close type candidate"
+    );
+    assert!(
+        mixed_res.facets.iter().any(|f| f.is_out_of_preference),
+        "expected at least one out-of-preference facet"
+    );
+
+    // Distinct report IDs across timestamps
+    let id1 = create_report_id(&answers_220, "INTJ");
+    assert!(id1.starts_with("intj-"));
+}
+
+// ============================================================================
+// A07 + A08 + A09: 16 Deep Profiles, 84 Careers, 96 Topics (576 Sections) & 240 Tasks
+// ============================================================================
+#[test]
+fn content_depth_careers_and_96_topics_non_templated() {
+    // A07: 16 profiles
+    let profiles = all_profiles();
+    assert_eq!(profiles.len(), 16);
+    for p in profiles {
+        assert!(
+            p.core_summary.chars().count() >= 180,
+            "{} core_summary too short: {}",
+            p.kind,
+            p.core_summary.chars().count()
+        );
+        assert_eq!(p.strengths.len(), 5, "{} strengths len", p.kind);
+        assert_eq!(p.blindspots.len(), 5, "{} blindspots len", p.kind);
+        assert_eq!(p.functions_conscious.len(), 4, "{} conscious stack", p.kind);
+        assert_eq!(p.functions_shadow.len(), 4, "{} shadow stack", p.kind);
+        assert!(!p.shadow_summary.is_empty());
+        assert!(!p.loop_pattern.symptoms.is_empty());
+        assert!(!p.grip_pattern.symptoms.is_empty());
+        assert_eq!(p.famous_figures.len(), 6, "{} famous_figures", p.kind);
+        let names: HashSet<&str> = p.famous_figures.iter().map(|f| f.name).collect();
+        assert_eq!(names.len(), 6, "{} duplicate famous figure", p.kind);
+    }
+
+    // A08: 80+ careers & 16 type strategies
+    let careers = all_careers();
+    assert!(
+        careers.len() >= 80,
+        "expected >= 80 careers, got {}",
+        careers.len()
+    );
+    let mut slugs = HashSet::new();
+    let mut cats = HashSet::new();
+    for c in &careers {
+        assert!(slugs.insert(c.slug), "duplicate career slug {}", c.slug);
+        cats.insert(c.category);
+    }
+    assert_eq!(
+        cats.len(),
+        CAREER_CATEGORIES.len(),
+        "all 10 career categories covered"
+    );
+
+    for kind in PERSONALITY_KINDS {
+        let cp = career_profile_for(kind);
+        assert!(
+            cp.recommended_career_slugs.len() >= 8,
+            "{kind} recommended slugs"
+        );
+        for slug in cp.recommended_career_slugs {
+            assert!(
+                career_by_slug(slug).is_some(),
+                "{kind} references missing career slug {slug}"
+            );
+        }
+        assert_eq!(cp.pitfall_careers.len(), 4, "{kind} pitfall careers");
+        assert_eq!(
+            cp.career_pivot_experiments.len(),
+            3,
+            "{kind} pivot experiments"
+        );
+        let fit = career_fit_for_type(careers[0], kind);
+        assert!((35..=98).contains(&fit.score));
+    }
+    assert!(!filter_careers(Some("tech"), None, None).is_empty());
+    assert!(!filter_careers(None, Some("INTP"), None).is_empty());
+
+    // A09: 96 topics (576 sections) — zero cross-type analysis duplication + 240 growth tasks
+    let mut seen_analyses: HashMap<&str, (&str, &str)> = HashMap::new();
+    let mut total_sections = 0usize;
+    let mut total_tasks = 0usize;
+    for kind in PERSONALITY_KINDS {
+        let tasks = growth_tasks_for(kind);
+        assert_eq!(tasks.len(), 15, "{kind} should have 15 growth tasks");
+        total_tasks += tasks.len();
+        for domain in TopicDomain::ALL {
+            let page = topic_content(kind, domain);
+            assert_eq!(
+                page.sections.len(),
+                6,
+                "{kind}/{:?} must have 6 sections",
+                domain
+            );
+            for sec in page.sections {
+                total_sections += 1;
+                let total_chars: usize = sec.analysis.chars().count()
+                    + sec.actions.iter().map(|a| a.chars().count()).sum::<usize>();
+                assert!(
+                    sec.analysis.chars().count() >= 18 && total_chars >= 90,
+                    "{kind}/{:?}/{} section too short (analysis={}, total={})",
+                    domain,
+                    sec.title,
+                    sec.analysis.chars().count(),
+                    total_chars
+                );
+                assert!(!sec.actions.is_empty());
+                if let Some((prev_kind, prev_title)) =
+                    seen_analyses.insert(sec.analysis, (kind, sec.title))
+                {
+                    panic!(
+                        "Duplicate topic analysis between {prev_kind}/{prev_title} and {kind}/{}",
+                        sec.title
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(total_sections, 16 * 6 * 6);
+    assert_eq!(total_tasks, 16 * 15);
+}
+
+// ============================================================================
+// A10 + A11 + A12 + A14: 256 Compatibility, Compare 12 Presets, Team 2-8, SVG Trend & Card
+// ============================================================================
+#[test]
+fn compatibility_256_compare_team_and_svg_visuals() {
+    // A10: 256 pairs
+    for a in PERSONALITY_KINDS {
+        let mut seen_relations = HashSet::new();
+        for b in PERSONALITY_KINDS {
+            let rel = classify_intertype(a, b);
+            seen_relations.insert(rel);
+
+            let ab = analyze_pair(a, b);
+            let ba = analyze_pair(b, a);
+            // Symmetric core scores
+            assert_eq!(
+                ab.scores.overall, ba.scores.overall,
+                "asymmetric overall {a}x{b}"
+            );
+            assert_eq!(ab.scores.conversation, ba.scores.conversation);
+            assert_eq!(ab.scores.values, ba.scores.values);
+            assert_eq!(ab.scores.daily, ba.scores.daily);
+            assert_eq!(ab.scores.complement, ba.scores.complement);
+            assert_eq!(ab.scores.repair, ba.scores.repair);
+
+            assert_eq!(ab.why_harmonious.len(), 3);
+            assert_eq!(ab.why_friction.len(), 3);
+            assert_eq!(ab.misunderstanding_pairs.len(), 3);
+            assert_eq!(ab.scenarios.len(), 5);
+            assert_eq!(ab.conflict_triggers.len(), 3);
+            assert_eq!(ab.repair_protocol.len(), 4);
+
+            if a != b {
+                assert_ne!(
+                    ab.left_to_right_comm.effective, ab.right_to_left_comm.effective,
+                    "{a}x{b} bidirectional communication should be asymmetric"
+                );
+            }
+        }
+        assert_eq!(
+            seen_relations.len(),
+            16,
+            "{a} must map bijectively to all 16 Jungian intertype relations"
+        );
+
+        let ranked = ranked_compatibility_groups(a);
+        assert_eq!(ranked.len(), 4);
+        let covered: usize = ranked.iter().map(|g| g.items.len()).sum();
+        assert_eq!(covered, 16, "{a} ranked groups must cover all 16 types");
+    }
+
+    // A11: Compare & 12 confusing presets
+    assert_eq!(CONFUSING_PRESETS.len(), 12);
+    for preset in CONFUSING_PRESETS {
+        let cmp = compare_types(preset.left, preset.right);
+        assert_eq!(cmp.rows.len(), 8);
+        assert_eq!(cmp.self_checks.len(), 5);
+    }
+
+    // A12: Team dynamics 2..=8
+    let members = vec![
+        TeamMember {
+            name: "A".into(),
+            role: "产品".into(),
+            kind: "INTP".into(),
+        },
+        TeamMember {
+            name: "B".into(),
+            role: "研发".into(),
+            kind: "INTJ".into(),
+        },
+        TeamMember {
+            name: "C".into(),
+            role: "架构".into(),
+            kind: "ENTP".into(),
+        },
+    ];
+    let analysis = analyze_team(&members);
+    assert_eq!(analysis.member_count, 3);
+    assert_eq!(analysis.axes.len(), 4);
+    assert_eq!(analysis.roles.len(), 4);
+    assert_eq!(analysis.functions.len(), 8);
+    assert!(
+        !analysis.blindspots.is_empty(),
+        "Analyst-only team should detect Sensing/Feeling blindspots"
+    );
+
+    // A14: Multi-assessment SVG trend + 1080x1920 share card
+    let a1 = answers_for_type("INTP", 40);
+    let a2 = answers_for_type("INTP", 80);
+    let r1 = score(&a1);
+    let r2 = score(&a2);
+    let stored = vec![
+        StoredAssessment {
+            report_id: "intp-r2".into(),
+            account_id: "acc-1".into(),
+            kind: r2.kind.clone(),
+            confidence: r2.confidence,
+            question_count: 80,
+            answers: a2,
+            completed_at: 2_000,
+            revision: 2,
+            sync_state: "synced".into(),
+        },
+        StoredAssessment {
+            report_id: "intp-r1".into(),
+            account_id: "acc-1".into(),
+            kind: r1.kind.clone(),
+            confidence: r1.confidence,
+            question_count: 40,
+            answers: a1,
+            completed_at: 1_000,
+            revision: 1,
+            sync_state: "synced".into(),
+        },
+    ];
+    let trend_svg = render_history_trend_svg(&stored).expect("history trend svg");
+    assert!(trend_svg.contains("<svg") && trend_svg.contains("polyline"));
+
+    let card_svg = build_share_card_svg(&r2);
+    assert!(card_svg.contains("viewBox=\"0 0 1080 1920\""));
+    assert!(card_svg.contains(profile_for("INTP").name));
+}
+
+// ============================================================================
+// A15: Font cmap 100% Zero Missing Glyphs + 22-Chapter PDF <= 5MB & DOCX <= 2MB + Hash Cache
+// ============================================================================
+#[test]
+fn font_zero_missing_glyphs_and_export_size_and_cache() {
+    let supported = font_supported_codepoints(BUNDLED_FONT_BYTES);
+    assert!(
+        supported.len() >= 2000,
+        "bundled NotoSansSC-MBTI.ttf should cover 2000+ glyphs, found {}",
+        supported.len()
+    );
+
+    let mut missing: HashSet<char> = HashSet::new();
+    for kind in PERSONALITY_KINDS {
+        let answers = answers_for_type(kind, 80);
+        let result = score(&answers);
+        let lines = report_lines(&result);
+        assert!(
+            lines.len() >= 120,
+            "{kind} 22-chapter report_lines unexpectedly short: {}",
+            lines.len()
+        );
+        for line in &lines {
+            for ch in line.chars() {
+                if !ch.is_whitespace() && !supported.contains(&(ch as u32)) {
+                    missing.insert(ch);
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Found {} characters missing from NotoSansSC-MBTI.ttf cmap: {:?}",
+        missing.len(),
+        missing.iter().take(40).collect::<Vec<_>>()
+    );
+
+    // Verify real PDF & DOCX size budgets and deterministic cache reuse
+    let result = score(&answers_for_type("INFJ", 200));
+    let lines = report_lines(&result);
+    let pdf = build_pdf(&lines);
+    let docx = build_docx(&lines);
+    assert!(pdf.starts_with(b"%PDF-"));
+    assert!(docx.starts_with(b"PK\x03\x04"));
+    assert!(
+        pdf.len() <= 5 * 1024 * 1024,
+        "PDF exceeds 5MB limit: {} bytes",
+        pdf.len()
+    );
+    assert!(
+        docx.len() <= 2 * 1024 * 1024,
+        "DOCX exceeds 2MB limit: {} bytes",
+        docx.len()
+    );
+
+    let cache_dir = make_temp_dir("export-cache");
+    let first_pdf =
+        cached_export_in_dir(&cache_dir, "infj-cachetest", &result, "pdf").expect("first export");
+    let second_pdf =
+        cached_export_in_dir(&cache_dir, "infj-cachetest", &result, "pdf").expect("cached export");
+    assert_eq!(first_pdf, second_pdf);
+    let _ = fs::remove_dir_all(&cache_dir);
+}

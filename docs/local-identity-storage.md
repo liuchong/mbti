@@ -1,37 +1,39 @@
-# 本地身份与可接入存储架构
+# 全端统一本地 SQLite 持久化与同步边界
 
-## 故障根因
+## 1. 架构目标
 
-Android 壳通过 JNI 启动 Rust HTTP 服务，Rust 曾绑定 `127.0.0.1:0`，由系统在每次进程冷启动时分配端口。WebView 的 LocalStorage 按 `scheme + host + port` 隔离，因此 `40711` 上完成的测评在下一次使用 `35185` 时不可见。数据并非一定被删除，而是留在无法再次访问的旧 origin 中。
+桌面 Web、Android 与 iOS 全部统一使用本地 SQLite 文件（`mbti-profiles.sqlite3`）作为唯一权威业务数据源，不再以浏览器或 WebView 的 LocalStorage 存储关键用户档案、测评记录、关系簿、团队或成长数据。
 
-端口协商本身仍是合法的进程内通信方式：Rust 返回实际监听端口，Android 进行健康检查后才加载页面。问题在于过去错误地把 origin 存储当成了用户数据库。
+- **桌面端**：默认存放于 `./data/mbti-profiles.sqlite3`（可通过环境变量 `MBTI_DATA_DIR` 指定）。
+- **Android**：存放于应用私有目录 `filesDir/mbti-profiles.sqlite3`。
+- **iOS**：存放于应用沙盒 `Application Support/mbti-profiles.sqlite3`。
 
-## 当前方案
+LocalStorage 仅保留可丢弃的前端页面交互状态（如子屏位置与局部滚动记忆），并按稳定 `account_id` 隔离。
 
-- Rust 内嵌服务与 Android 继续通过 JNI 协商实际端口，避免固定端口冲突。
-- `files/mbti-profiles.sqlite3` 是用户身份、测评历史与升级答案的权威数据源。
-- 首次升级会扫描 `files/reports/*.answers`，导入默认本地档案，恢复因旧端口失联的结果。
-- LocalStorage 只保留可丢弃的页面交互状态，并按稳定账号 ID 隔离；首页人格和报告历史不再依赖它。
-- 每个本地账号使用稳定 ID，可命名、重命名、切换，并拥有独立测评历史和最高深度答案。
+## 2. 数据库表结构
 
-## 数据模型
+数据库启用 `PRAGMA foreign_keys = ON`、`WAL` 日志模式与 `busy_timeout`，包含以下业务表：
 
-- `local_accounts`：本地身份、显示名、修订号、未来远端主体槽位。
-- `app_state`：当前激活账号等设备级状态。
-- `assessments`：报告 ID、人格、置信度、题量、完整答案、修订号和同步状态。
-- `assessment_drafts`：预留的账号级断点续答存储。
-- `sync_bindings`：账号与服务端、WebDAV 或网盘提供者的绑定。
-- `sync_outbox`：待同步实体与修订号，用于离线优先同步。
+1. `local_accounts`：多虚拟档案身份、显示名、修订号及远端主体槽位（删除时自动保护最后一个档案不被误删）。
+2. `app_state`：当前激活档案等设备级元数据。
+3. `assessments`：持久报告 ID、人格代码、置信度、作答题量、完整答案串、修订号及同步状态。
+4. `assessment_drafts`：按档案和目标题量保存的断点续答草稿（跨刷新、旋转和冷启动自动恢复）。
+5. `circle_contacts`：个人关系簿记录（姓名/称呼、MBTI 类型、关系标签、备注）。
+6. `team_workspaces`：2–8 人团队工作区及成员配置 JSON。
+7. `growth_checkins`：30/90 天逐型成长行动任务的完成勾选状态。
+8. `growth_notes`：日常情绪标签、场景与自我观察日记。
+9. `entitlement_state`：商业版权益层级（`free` / `pro`）、来源渠道、产品标识与过期时间戳。
+10. `sync_bindings` & `sync_outbox`：账号与远端同步提供者的绑定关系与增量待同步队列。
 
-数据库启用外键、WAL 和 busy timeout。报告 `.answers` 文件继续保留，兼作导出源与向后兼容恢复材料。
+首次启动时会自动兼容迁移历史遗留的 `reports/*.answers` 文件；读取报告时优先从 SQLite `assessments` 加载完整作答，再回退检查 `.answers` 文件，保证跨设备导入备份后即可直接打开全部历史报告。
 
-## 后续服务端/网盘接入
+## 3. 全量 JSON 备份与校验恢复
 
-领域层通过 `AccountRepository` 访问账号和测评，通过 `SyncProvider` 交换带版本的领域记录。远端实现同步结构化记录，不上传或覆盖整个 SQLite 文件。这样可支持：
+通过 `/accounts` 页面或对应 HTTP 接口提供跨设备迁移能力：
 
-1. 官方账号服务：本地账号绑定远端 subject，增量推送 outbox。
-2. WebDAV/网盘：以加密、版本化包保存领域记录和游标。
-3. 多设备冲突：依据实体 revision、更新时间和提供者游标进行合并。
-4. 离线使用：本地 SQLite 始终可读写，恢复联网后再同步。
+- **导出备份**（`GET /accounts/backup.json`）：将当前库内全部档案、测评记录、草稿、关系簿、团队工作区、成长打卡与观察日记打包为结构化 JSON 下载。
+- **事务级恢复**（`POST /accounts/restore`）：先严格反序列化与结构校验，确认有效后在单一 SQLite 事务内写入；遇到损坏或格式非法的 JSON 直接返回 400 错误，绝不破坏既有数据库。
 
-任何远端提供者都不得改变测评计分、报告 ID 或 UI 路由；它只实现同步适配器。
+## 4. 远端同步扩展边界
+
+业务层通过 `AccountRepository` 操作本地数据，通过 `SyncProvider` 交换带修订号的领域记录，不直接同步原始 SQLite 二进制文件。后续接入云账号服务、WebDAV 或个人网盘时，只需实现同步适配器，无需改动测评计分、报告生成或页面路由。
