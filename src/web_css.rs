@@ -2086,13 +2086,18 @@ html.native-app.app-navigating main {
 .career-card .cat-tag { padding: 3px 9px; border-radius: 999px; background: #e8f4f1; color: var(--teal-dark); font-size: 11px; font-weight: 850; }
 .badge-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; }
 .type-chip {
-  display: inline-flex; align-items: center; padding: 4px 9px; border-radius: 8px;
-  font-size: 11px; font-weight: 900; background: #eef2f0; color: var(--ink);
+  display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 8px;
+  border: 1px solid transparent; font: inherit; font-size: 11.5px; font-weight: 900;
+  background: #eef2f0; color: var(--ink); cursor: pointer; transition: background .16s ease, color .16s ease, border-color .16s ease;
 }
+.type-chip.primary { background: var(--teal); color: #fff; }
 .type-chip.analysts { background: var(--analyst-soft); color: #5b3b8c; }
 .type-chip.diplomats { background: var(--diplomat-soft); color: #1d6b47; }
 .type-chip.sentinels { background: var(--sentinel-soft); color: #245873; }
 .type-chip.explorers { background: var(--explorer-soft); color: #7c5611; }
+.type-chip.analysts.primary, .type-chip.diplomats.primary, .type-chip.sentinels.primary, .type-chip.explorers.primary {
+  background: var(--teal); color: #fff;
+}
 
 .comm-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
 .comm-card { padding: 20px; border: 1px solid var(--soft-line); border-radius: 16px; background: var(--surface); }
@@ -2155,7 +2160,7 @@ html.native-app.app-navigating main {
 }
 .pro-lock-box h3 { margin: 0 0 6px; color: #3d2c70; }
 .pro-lock-box p { margin: 0; max-width: 680px; }
-.plan-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 20px 0; }
+.plan-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 20px 0; }
 .plan-card {
   padding: 24px; border: 1px solid var(--soft-line); border-radius: 18px; background: var(--surface);
   display: flex; flex-direction: column; gap: 12px;
@@ -2178,7 +2183,7 @@ html.native-app.app-navigating main {
 @media (max-width: 900px) {
   .tool-shortcuts, .ranked-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .famous-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .compare-row { grid-template-columns: 1fr; }
+  .compare-row, .plan-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 680px) {
   .tool-shortcuts, .facet-grid, .cog-grid, .loop-grip-grid, .trait-grid,

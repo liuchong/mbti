@@ -1098,9 +1098,13 @@ pub fn render_accounts_page(
         html.push_str(&format!(r#"<div class="notice-banner">✓ {label}</div>"#));
     }
     if let Some(err) = error {
+        let msg = match err {
+            "invalid_backup" => "备份 JSON 格式无效或文件已损坏，未对现有数据做任何修改。",
+            other => other,
+        };
         html.push_str(&format!(
             r#"<div class="notice-banner warn">⚠ {}</div>"#,
-            escape_html(err)
+            escape_html(msg)
         ));
     }
 
@@ -2195,6 +2199,7 @@ pub fn render_team_page(
     selected_id: Option<&str>,
     from_circle: bool,
     preview_members: Option<&[TeamMember]>,
+    error: Option<&str>,
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
     let teams = snapshot.map(|s| s.teams.as_slice()).unwrap_or_default();
@@ -2260,6 +2265,11 @@ pub fn render_team_page(
   <h1>团队动力学与盲区分析仪</h1>
   <p>自由组合 2–8 名项目、创业或家庭核心成员，立即透视四维结构、四大阵营比例、荣格八维覆盖热力、盲区预警与队内关键张力对。</p>
 </section>"#);
+    if error == Some("need_two") {
+        html.push_str(
+            r#"<div class="notice-banner warn">⚠ 至少需要选择 2 位有效 MBTI 成员才能进行分析或保存团队工作区。</div>"#,
+        );
+    }
 
     if !teams.is_empty() {
         html.push_str(r#"<div class="badge-row" style="margin-bottom:14px;align-items:center"><span style="font-size:12px;font-weight:850;color:var(--muted)">已保存工作区：</span>"#);

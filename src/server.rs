@@ -955,13 +955,19 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                         respond_redirect(&mut stream, "/accounts?notice=restored")
                     }
                 }
-                Err(error) => respond(
-                    &mut stream,
-                    "400 Bad Request",
-                    "text/plain; charset=utf-8",
-                    error.as_bytes(),
-                    None,
-                ),
+                Err(error) => {
+                    if trimmed.starts_with('{') {
+                        respond(
+                            &mut stream,
+                            "400 Bad Request",
+                            "text/plain; charset=utf-8",
+                            error.as_bytes(),
+                            None,
+                        )
+                    } else {
+                        respond_redirect(&mut stream, "/accounts?error=invalid_backup")
+                    }
+                }
             }
         }
 
@@ -981,13 +987,17 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .trim_end_matches('/')
                 .split('/')
                 .collect();
-            let kind = parts.first().copied().unwrap_or_default();
+            let kind = parts
+                .first()
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_default();
             let topic = parts.get(1).copied();
-            if valid_kind(kind) && parts.len() <= 2 && topic.map(valid_type_topic).unwrap_or(true) {
+            if valid_kind(&kind) && parts.len() <= 2 && topic.map(valid_type_topic).unwrap_or(true)
+            {
                 let html = if app_request {
-                    app_ui::render_type_page(kind, topic, &entitlement)
+                    app_ui::render_type_page(&kind, topic, &entitlement)
                 } else {
-                    web_ui::render_type_page(kind, topic, &entitlement)
+                    web_ui::render_type_page(&kind, topic, &entitlement)
                 };
                 respond_html(&mut stream, &html)
             } else {
@@ -1053,11 +1063,19 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .trim_end_matches('/')
                 .split('/')
                 .collect();
-            if parts.len() == 2 && valid_kind(parts[0]) && valid_kind(parts[1]) {
+            let left = parts
+                .first()
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_default();
+            let right = parts
+                .get(1)
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_default();
+            if parts.len() == 2 && valid_kind(&left) && valid_kind(&right) {
                 let html = if app_request {
-                    app_ui::render_compatibility_page(parts[0], parts[1], &entitlement)
+                    app_ui::render_compatibility_page(&left, &right, &entitlement)
                 } else {
-                    web_ui::render_compatibility_page(parts[0], parts[1], &entitlement)
+                    web_ui::render_compatibility_page(&left, &right, &entitlement)
                 };
                 respond_html(&mut stream, &html)
             } else {
@@ -1095,11 +1113,19 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .trim_end_matches('/')
                 .split('/')
                 .collect();
-            if parts.len() == 2 && valid_kind(parts[0]) && valid_kind(parts[1]) {
+            let left = parts
+                .first()
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_default();
+            let right = parts
+                .get(1)
+                .map(|s| s.to_ascii_uppercase())
+                .unwrap_or_default();
+            if parts.len() == 2 && valid_kind(&left) && valid_kind(&right) {
                 let html = if app_request {
-                    app_ui::render_compare_page(Some(parts[0]), Some(parts[1]))
+                    app_ui::render_compare_page(Some(&left), Some(&right))
                 } else {
-                    web_ui::render_compare_page(Some(parts[0]), Some(parts[1]))
+                    web_ui::render_compare_page(Some(&left), Some(&right))
                 };
                 respond_html(&mut stream, &html)
             } else {
@@ -1188,6 +1214,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             let snapshot = account_snapshot();
             let selected_id = query_params.get("id").map(String::as_str);
             let from_circle = query_params.get("from_circle").map(String::as_str) == Some("1");
+            let error = query_params.get("error").map(String::as_str);
             let html = if app_request {
                 app_ui::render_team_page(
                     snapshot.as_ref(),
@@ -1195,6 +1222,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     selected_id,
                     from_circle,
                     None,
+                    error,
                 )
             } else {
                 web_ui::render_team_page(
@@ -1203,6 +1231,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     selected_id,
                     from_circle,
                     None,
+                    error,
                 )
             };
             respond_html(&mut stream, &html)
@@ -1212,10 +1241,10 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             let snapshot = account_snapshot();
             let fields = parse_form_fields(body);
             let members = parse_team_members_from_fields(&fields);
-            let preview = if members.len() >= 2 {
-                Some(members)
+            let (preview, error) = if members.len() >= 2 {
+                (Some(members), None)
             } else {
-                None
+                (None, Some("need_two"))
             };
             let html = if app_request {
                 app_ui::render_team_page(
@@ -1224,6 +1253,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                     false,
                     preview.as_deref(),
+                    error,
                 )
             } else {
                 web_ui::render_team_page(
@@ -1232,6 +1262,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                     false,
                     preview.as_deref(),
+                    error,
                 )
             };
             respond_html(&mut stream, &html)
@@ -1259,13 +1290,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .unwrap_or("未命名团队");
             let members = parse_team_members_from_fields(&fields);
             if members.len() < 2 {
-                return respond(
-                    &mut stream,
-                    "400 Bad Request",
-                    "text/plain; charset=utf-8",
-                    b"Team requires 2 to 8 valid members",
-                    None,
-                );
+                return respond_redirect(&mut stream, "/team?error=need_two");
             }
             let repo = account_repository();
             match repo

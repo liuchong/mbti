@@ -19,6 +19,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -192,6 +193,9 @@ class MainActivity : Activity() {
         worker.execute {
             runCatching {
                 val connection = URL(url).openConnection() as HttpURLConnection
+                if (connection.responseCode !in 200..299) {
+                    throw IllegalStateException("HTTP ${connection.responseCode}")
+                }
                 val disposition = connection.getHeaderField("Content-Disposition").orEmpty()
                 val fileName = Regex("filename=\"?([^\";]+)").find(disposition)?.groupValues?.get(1)
                     ?: "mbti-report"
@@ -206,7 +210,11 @@ class MainActivity : Activity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 runOnUiThread { startActivity(Intent.createChooser(share, getString(R.string.share_report))) }
-            }.onFailure { runOnUiThread { showError(getString(R.string.download_error)) } }
+            }.onFailure {
+                runOnUiThread {
+                    Toast.makeText(this, getString(R.string.download_error), Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 

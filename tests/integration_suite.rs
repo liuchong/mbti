@@ -429,6 +429,45 @@ fn unified_sqlite_backup_entitlements_and_live_http() {
     );
     assert_eq!(bad_restore.status, 400);
 
+    let bad_form_restore = http_request(
+        port,
+        "POST",
+        "/accounts/restore",
+        Some("backup_json=not-json"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(bad_form_restore.status, 303);
+    assert_eq!(
+        bad_form_restore.headers.get("location").map(String::as_str),
+        Some("/accounts?error=invalid_backup")
+    );
+
+    // Lowercase MBTI route normalization works seamlessly
+    for lc in [
+        "/type/intp",
+        "/compatibility/intp/entj",
+        "/compare/intp/intj",
+    ] {
+        let resp = http_request(port, "GET", lc, None, None, "Mozilla/5.0");
+        assert_eq!(resp.status, 200, "lowercase route {lc} should return 200");
+    }
+
+    // Saving team with < 2 members redirects cleanly with inline warning instead of dead-end 400
+    let small_team = http_request(
+        port,
+        "POST",
+        "/team/save",
+        Some("team_name=Solo&member_name_1=Me&member_kind_1=INTP"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(small_team.status, 303);
+    assert_eq!(
+        small_team.headers.get("location").map(String::as_str),
+        Some("/team?error=need_two")
+    );
+
     let dir2 = make_temp_dir("restore");
     let repo2 = SqliteAccountRepository::new(dir2.join("mbti-profiles.sqlite3"));
     repo2.initialize().expect("init fresh repo");

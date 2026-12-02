@@ -291,6 +291,7 @@ pub fn render_home_page(
     <a data-member-depth="200"><strong>200</strong><span><b>完整校准</b><small></small></span><i></i></a>
   </div>
   __CONTINUOUS_CARD__
+  <div class="native-tools-strip"><a id="native-member-careers" href="/careers">职业库</a><a href="/circle">关系簿</a><a href="/team">团队分析</a><a id="native-member-journal" href="/journal">成长打卡</a></div>
 </div>
 <script>(()=>{
 const profile=__PROFILE__;
@@ -299,6 +300,8 @@ if(!valid||!Number(profile.completedCount))return;
 const completed=Number(profile.completedCount);document.getElementById('native-guest-home').hidden=true;
 const member=document.getElementById('native-member-home');member.hidden=false;
 document.getElementById('native-account-name').textContent=profile.accountName||'我的档案';
+const mc=document.getElementById('native-member-careers');if(mc)mc.href=`/careers?kind=${profile.kind}`;
+const mj=document.getElementById('native-member-journal');if(mj)mj.href=`/journal?kind=${profile.kind}`;
 const avatar=document.getElementById('native-member-avatar');avatar.src=`/assets/personality-avatars/${profile.kind.toLowerCase()}.webp`;avatar.alt=`${profile.kind} 人格化身`;
 document.getElementById('native-member-kind').textContent=profile.kind;document.getElementById('native-member-name').textContent=profile.name||'人格画像';const confidence=Number(profile.confidence);document.getElementById('native-member-confidence').textContent=`${Number.isFinite(confidence)?confidence:'--'}%`;document.getElementById('native-member-count').textContent=completed;
 const reportPath=profile.reportPath||'/history';const overviewPath=reportPath.startsWith('/report/')?`${reportPath}?pane=0`:reportPath;
@@ -386,9 +389,13 @@ pub fn render_accounts_page(
         body.push_str(&format!(r#"<div class="native-notice">✓ {text}</div>"#));
     }
     if let Some(err) = error {
+        let msg = match err {
+            "invalid_backup" => "备份 JSON 格式无效或文件已损坏，未对现有数据做任何修改。",
+            other => other,
+        };
         body.push_str(&format!(
             r#"<div class="native-notice warn">⚠ {}</div>"#,
-            escape_html(err)
+            escape_html(msg)
         ));
     }
     body.push_str("<div class=\"native-account-list\">");
@@ -1238,6 +1245,7 @@ pub fn render_team_page(
     selected_id: Option<&str>,
     from_circle: bool,
     preview_members: Option<&[TeamMember]>,
+    error: Option<&str>,
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
     let teams = snapshot.map(|s| s.teams.as_slice()).unwrap_or_default();
@@ -1300,6 +1308,11 @@ pub fn render_team_page(
         &format!("团队诊断（{} 人）", active_members.len()),
         "实时分析四维比例、八维覆盖、盲区预警与分工建议。",
     );
+    if error == Some("need_two") {
+        diag_body.push_str(
+            r#"<div class="native-notice warn">⚠ 至少需要选择 2 位有效成员才能分析或保存团队工作区。</div>"#,
+        );
+    }
     if !teams.is_empty() {
         diag_body.push_str("<div class=\"native-chip-row\">");
         for t in teams {
