@@ -39,7 +39,7 @@ targets:
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CURRENT_PROJECT_VERSION: 1
-        MARKETING_VERSION: 0.1.0
+        MARKETING_VERSION: 1.0.0
     preBuildScripts:
       - name: Build Rust static library
         basedOnDependencyAnalysis: false
