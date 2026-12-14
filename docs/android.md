@@ -16,7 +16,8 @@ Rust 动态库（`libmbti.so`）在进程内只启动一次，绑定 `127.0.0.1`
 - `NavigationPolicy` 仅放行当前进程的 `http://127.0.0.1:{port}` 来源，外部 `https` 链接移交系统浏览器，拦截非预期 scheme。
 - 禁用 `allowFileAccess`、`allowContentAccess`、`MIXED_CONTENT` 与多窗口，不暴露宽泛 JS Bridge。
 - 冷启动路径恢复白名单涵盖全部正式应用路由：
-  `/`、`/test`、`/report/*`、`/types`、`/type/*`、`/careers`、`/careers/*`、`/compatibility`、`/compatibility/*`、`/compare`、`/compare/*`、`/circle`、`/team`、`/journal`、`/history`、`/accounts`、`/services`、`/services/*`、`/theory`、`/pro`、`/privacy`。
+  `/`、`/test`、`/report/*`、`/types`、`/type/*`、`/careers`、`/careers/*`、`/compatibility`、`/compatibility/*`、`/compare`、`/compare/*`、`/circle`、`/team`、`/journal`、`/history`、`/accounts`、`/services`、`/services/*`、`/theory`、`/pro`、`/privacy`、`/terms`。
+- 集成 `Google Play Billing Library 7`（`PlayBillingManager`）：支持 `com.liuchong.mbti.pro.annual` 订阅与 `com.liuchong.mbti.pro.lifetime` 一次性买断、自动确认交易、恢复购买及与本地 Rust JNI 同步；无 Google Play 服务设备自动引导使用离线签名授权码。
 
 ## 3. 下载、分享与内嵌字体
 

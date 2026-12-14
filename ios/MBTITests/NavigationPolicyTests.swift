@@ -44,7 +44,23 @@ final class NavigationPolicyTests: XCTestCase {
         XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/journal"), "/journal")
         XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/pro"), "/pro")
         XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/privacy"), "/privacy")
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/terms"), "/terms")
         XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("//host/path"), "/")
         XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/unknown/legacy-page"), "/")
+    }
+
+    func testParsesOnlyKnownBillingActions() {
+        XCTAssertEqual(
+            NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=pro_annual"),
+            .purchase(planCode: "pro_annual")
+        )
+        XCTAssertEqual(
+            NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=pro_lifetime"),
+            .purchase(planCode: "pro_lifetime")
+        )
+        XCTAssertEqual(NavigationPolicy.parseBillingAction("mbti-billing://restore"), .restore)
+        XCTAssertEqual(NavigationPolicy.parseBillingAction("mbti-billing://manage"), .manage)
+        XCTAssertNil(NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=free"))
+        XCTAssertNil(NavigationPolicy.parseBillingAction("https://evil.example/purchase"))
     }
 }

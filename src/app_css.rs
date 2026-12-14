@@ -512,5 +512,24 @@ body.native-assessment { grid-template-rows:58px 4px minmax(0,1fr); background:#
   display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted);
 }
 .native-check-inline input { width: auto; min-height: 0; }
+.native-pro-status {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  margin: 10px 0 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
+}
+.native-pro-status div small { display: block; font-size: 10px; color: var(--muted); }
+.native-pro-status div b { display: block; margin-top: 2px; font-size: 12px; color: var(--ink); word-break: break-word; }
+.native-plan-card {
+  margin-top: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff;
+}
+.native-plan-card.highlight { border-color: var(--teal); background: #f3faf8; }
+.native-plan-card header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.native-plan-card strong { font-size: 18px; color: var(--teal-dark); font-weight: 950; }
+.native-faq-box { margin: 10px 0; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fbfcfb; }
+.native-faq-box summary { cursor: pointer; font-size: 12px; font-weight: 850; color: var(--ink); list-style: none; }
+.native-faq-box p { margin: 6px 0 0; font-size: 11px; color: var(--muted); line-height: 1.55; }
+.native-disclosure {
+  margin-top: 12px; padding: 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: #f6f8f7; font-size: 10.5px; color: var(--muted); line-height: 1.6;
+}
 
 "#;

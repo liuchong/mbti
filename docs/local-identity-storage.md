@@ -22,8 +22,9 @@ LocalStorage 仅保留可丢弃的前端页面交互状态（如子屏位置与�
 6. `team_workspaces`：2–8 人团队工作区及成员配置 JSON。
 7. `growth_checkins`：30/90 天逐型成长行动任务的完成勾选状态。
 8. `growth_notes`：日常情绪标签、场景与自我观察日记。
-9. `entitlement_state`：商业版权益层级（`free` / `pro`）、来源渠道、产品标识与过期时间戳。
-10. `sync_bindings` & `sync_outbox`：账号与远端同步提供者的绑定关系与增量待同步队列。
+9. `entitlement_state`：商业版权益层级（`free` / `pro`）、状态（`active` / `expired` / `revoked`）、渠道、产品标识、购买与过期时间戳（故意排除于 JSON 备份导入导出之外）。
+10. `entitlement_transactions`：幂等权益变更审计账本（按唯一 `event_id` 去重，记录激活、续期、到期与退款撤销流水）。
+11. `sync_bindings` & `sync_outbox`：账号与远端同步提供者的绑定关系与增量待同步队列。
 
 首次启动时会自动兼容迁移历史遗留的 `reports/*.answers` 文件；读取报告时优先从 SQLite `assessments` 加载完整作答，再回退检查 `.answers` 文件，保证跨设备导入备份后即可直接打开全部历史报告。
 

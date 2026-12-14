@@ -28,7 +28,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
 
     private func buildContentView() {
         let configuration = WKWebViewConfiguration()
-        configuration.applicationNameForUserAgent = "MBTIApp/1.0"
+        configuration.applicationNameForUserAgent = "MBTIApp/1.0 (iOS)"
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.websiteDataStore = .default()
@@ -83,6 +83,9 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
                 return
             }
             self.serverPort = port
+            if #available(iOS 16.0, *) {
+                StoreKitBillingManager.shared.startAndSync()
+            }
             let target = "http://127.0.0.1:\(port)\(NavigationPolicy.sanitizeRestorePath(self.restorePath))"
             DispatchQueue.main.async {
                 self.webView.load(URLRequest(url: URL(string: target)!))
@@ -127,12 +130,69 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
         )
     }
 
+    private func handleBillingAction(_ action: BillingAction) {
+        guard #available(iOS 16.0, *), serverPort > 0 else { return }
+        let port = serverPort
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            switch action {
+            case .purchase(let planCode):
+                let outcome = await StoreKitBillingManager.shared.purchase(planCode: planCode)
+                let notice = switch outcome {
+                case .activated: "activated"
+                case .cancelled: "billing_cancelled"
+                case .pending: "billing_pending"
+                case .failed: "billing_error"
+                }
+                if let url = URL(string: "http://127.0.0.1:\(port)/pro?notice=\(notice)") {
+                    self.webView.load(URLRequest(url: url))
+                }
+            case .restore:
+                let active = await StoreKitBillingManager.shared.restorePurchases()
+                let notice = active ? "restored_active" : "restored_free"
+                if let url = URL(string: "http://127.0.0.1:\(port)/pro?notice=\(notice)") {
+                    self.webView.load(URLRequest(url: url))
+                }
+            case .manage:
+                let scene = self.view.window?.windowScene
+                await StoreKitBillingManager.shared.manageSubscriptions(in: scene)
+            }
+        }
+    }
+
+    private func injectStorePricesIfNeeded(urlString: String) {
+        guard #available(iOS 16.0, *),
+              let url = URL(string: urlString),
+              url.path == "/pro"
+        else { return }
+        Task { @MainActor [weak self] in
+            let prices = await StoreKitBillingManager.shared.localizedPrices()
+            guard let self, !prices.isEmpty else { return }
+            for (plan, price) in prices {
+                let safePlan = plan.replacingOccurrences(of: "'", with: "")
+                let safePrice = price.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+                let script = "document.querySelectorAll('[data-store-price=\"\(safePlan)\"]').forEach(el=>el.textContent='\(safePrice)');"
+                _ = try? await self.webView.evaluateJavaScript(script)
+            }
+        }
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        if url.scheme?.lowercased() == "mbti-billing" {
+            let currentUrl = webView.url?.absoluteString ?? ""
+            if serverPort > 0 && NavigationPolicy.isLocalAppUrl(currentUrl, port: serverPort),
+               let action = NavigationPolicy.parseBillingAction(url.absoluteString)
+            {
+                handleBillingAction(action)
+            }
             decisionHandler(.cancel)
             return
         }
@@ -168,10 +228,11 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         revealWebView()
-        if serverPort > 0, let url = webView.url?.absoluteString,
-           let path = NavigationPolicy.pathForRestore(url, port: serverPort)
-        {
-            UserDefaults.standard.set(NavigationPolicy.sanitizeRestorePath(path), forKey: lastPathKey)
+        if serverPort > 0, let url = webView.url?.absoluteString {
+            injectStorePricesIfNeeded(urlString: url)
+            if let path = NavigationPolicy.pathForRestore(url, port: serverPort) {
+                UserDefaults.standard.set(NavigationPolicy.sanitizeRestorePath(path), forKey: lastPathKey)
+            }
         }
     }
 
@@ -208,7 +269,6 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
 
     @available(iOS 14.5, *)
     func downloadDidFinish(_ download: WKDownload) {
-        // WKDownload writes to the destination provided above; share that file if it exists.
         let safeName = downloadFileName.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
         guard FileManager.default.fileExists(atPath: file.path) else { return }

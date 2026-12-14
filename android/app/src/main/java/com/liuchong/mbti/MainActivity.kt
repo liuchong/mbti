@@ -5,8 +5,8 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
-import android.os.Bundle
 import android.os.Build
+import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.webkit.DownloadListener
@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private var restorePath = "/"
     private var bottomSystemInsetPx = 0
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var playBillingManager: PlayBillingManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,7 +88,7 @@ class MainActivity : Activity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            userAgentString = "$userAgentString MBTIApp/1.0"
+            userAgentString = "$userAgentString MBTIApp/1.0 (Android)"
             allowFileAccess = false
             allowContentAccess = false
             setSupportMultipleWindows(false)
@@ -124,6 +125,13 @@ class MainActivity : Activity() {
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val target = request.url.toString()
+                if (target.startsWith("mbti-billing://", ignoreCase = true)) {
+                    val currentUrl = view.url.orEmpty()
+                    if (serverPort > 0 && NavigationPolicy.isLocalAppUrl(currentUrl, serverPort)) {
+                        NavigationPolicy.parseBillingAction(target)?.let(::handleBillingAction)
+                    }
+                    return true
+                }
                 if (NavigationPolicy.isLocalAppUrl(target, serverPort)) return false
                 openExternal(request.url)
                 return true
@@ -135,6 +143,7 @@ class MainActivity : Activity() {
                     "document.documentElement.style.setProperty('--android-bottom-inset', '${bottomInsetCss}px')",
                     null
                 )
+                injectPlayBillingUi(view, url)
                 progress.visibility = View.GONE
                 status.visibility = View.GONE
                 webView.visibility = View.VISIBLE
@@ -157,6 +166,51 @@ class MainActivity : Activity() {
         webView.setDownloadListener(DownloadListener { url, _, _, _, _ -> downloadAndShare(url) })
     }
 
+    private fun handleBillingAction(action: BillingAction) {
+        val manager = playBillingManager ?: return
+        when (action) {
+            is BillingAction.Purchase -> manager.launchPurchase(this, action.planCode)
+            BillingAction.Restore -> manager.restorePurchases()
+            BillingAction.Manage -> manager.openManageSubscriptions(this)
+        }
+    }
+
+    private fun onBillingNotice(notice: String) {
+        runOnUiThread {
+            if (notice == "billing_unavailable") {
+                Toast.makeText(this, getString(R.string.billing_unavailable), Toast.LENGTH_LONG).show()
+                webView.evaluateJavascript(
+                    "document.getElementById('offline-license-box')?.setAttribute('open','open');",
+                    null
+                )
+                return@runOnUiThread
+            }
+            if (serverPort > 0) {
+                webView.loadUrl("http://127.0.0.1:$serverPort/pro?notice=$notice")
+            }
+        }
+    }
+
+    private fun injectPlayBillingUi(view: WebView, url: String) {
+        if (!url.contains("/pro")) return
+        val manager = playBillingManager ?: return
+        val prices = manager.localizedPrices()
+        for ((plan, price) in prices) {
+            val escaped = price.replace("\\", "\\\\").replace("'", "\\'")
+            view.evaluateJavascript(
+                "document.querySelectorAll('[data-store-price=\"$plan\"]').forEach(el=>el.textContent='$escaped');",
+                null
+            )
+        }
+        if (!manager.isPlayAvailable) {
+            val hint = getString(R.string.billing_unavailable).replace("'", "\\'")
+            view.evaluateJavascript(
+                "(()=>{const box=document.getElementById('offline-license-box');if(box)box.setAttribute('open','open');const h=document.getElementById('play-billing-hint');if(h)h.textContent='$hint';})()",
+                null
+            )
+        }
+    }
+
     private fun startApplication() {
         worker.execute {
             val port = runCatching { RustBridge.startServer(filesDir.absolutePath) }.getOrDefault(-1)
@@ -165,8 +219,11 @@ class MainActivity : Activity() {
                 return@execute
             }
             serverPort = port
-            val target = "http://127.0.0.1:$port${NavigationPolicy.sanitizeRestorePath(restorePath)}"
-            runOnUiThread { webView.loadUrl(target) }
+            runOnUiThread {
+                playBillingManager = PlayBillingManager(this, ::onBillingNotice).also { it.start() }
+                val target = "http://127.0.0.1:$port${NavigationPolicy.sanitizeRestorePath(restorePath)}"
+                webView.loadUrl(target)
+            }
         }
     }
 
@@ -265,6 +322,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        playBillingManager?.destroy()
+        playBillingManager = null
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         webView.destroy()

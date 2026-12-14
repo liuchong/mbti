@@ -8,9 +8,11 @@
 
 /* Begin PBXBuildFile section */
 		0C98F5588211D78F4A36C3A2 /* RustBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F5DC257E2CB7A64A7F28DE3 /* RustBridge.swift */; };
+		1D65C90B3A5786FD0A2E07F9 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BFE6647A96D5335A526D533F /* PrivacyInfo.xcprivacy */; };
 		2BD01A9BA3E513A66974F8B6 /* NavigationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45CFF62E17F8CB9DAF29C9AF /* NavigationPolicy.swift */; };
 		3F9CDD4B73DDAA9556DCD2FC /* WebShellViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AC6070C9444F193BA775594 /* WebShellViewController.swift */; };
 		98AB8520D8BEEB2FB554730C /* MBTIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CAE7B8D57451D49B719B409 /* MBTIApp.swift */; };
+		A66BF9AD76ED5F63DBD1021E /* StoreKitBillingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CDFD9CA9F7923757CEAE38C /* StoreKitBillingManager.swift */; };
 		B73656EDAC2C6A9D3C37EB9B /* NavigationPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAA5E8C18A2A2F0B4189140F /* NavigationPolicyTests.swift */; };
 		CE43CE77F332B9F77B62588D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 8243A602237619F632E74E83 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
@@ -30,11 +32,13 @@
 		0AC6070C9444F193BA775594 /* WebShellViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebShellViewController.swift; sourceTree = "<group>"; };
 		2CAE7B8D57451D49B719B409 /* MBTIApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MBTIApp.swift; sourceTree = "<group>"; };
 		45CFF62E17F8CB9DAF29C9AF /* NavigationPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPolicy.swift; sourceTree = "<group>"; };
+		5CDFD9CA9F7923757CEAE38C /* StoreKitBillingManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreKitBillingManager.swift; sourceTree = "<group>"; };
 		734F20D24EB39B04479B265F /* MBTITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MBTITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7E03AB8C36532EE81F157D91 /* MBTI.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MBTI.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		8243A602237619F632E74E83 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9F5DC257E2CB7A64A7F28DE3 /* RustBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RustBridge.swift; sourceTree = "<group>"; };
 		BA01678839E6A8F853E97D1B /* mbti.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = mbti.h; sourceTree = "<group>"; };
+		BFE6647A96D5335A526D533F /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		EAA5E8C18A2A2F0B4189140F /* NavigationPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPolicyTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -47,7 +51,9 @@
 				BA01678839E6A8F853E97D1B /* mbti.h */,
 				2CAE7B8D57451D49B719B409 /* MBTIApp.swift */,
 				45CFF62E17F8CB9DAF29C9AF /* NavigationPolicy.swift */,
+				BFE6647A96D5335A526D533F /* PrivacyInfo.xcprivacy */,
 				9F5DC257E2CB7A64A7F28DE3 /* RustBridge.swift */,
+				5CDFD9CA9F7923757CEAE38C /* StoreKitBillingManager.swift */,
 				0AC6070C9444F193BA775594 /* WebShellViewController.swift */,
 			);
 			path = MBTI;
@@ -164,6 +170,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				CE43CE77F332B9F77B62588D /* Assets.xcassets in Resources */,
+				1D65C90B3A5786FD0A2E07F9 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -208,6 +215,7 @@
 				98AB8520D8BEEB2FB554730C /* MBTIApp.swift in Sources */,
 				2BD01A9BA3E513A66974F8B6 /* NavigationPolicy.swift in Sources */,
 				0C98F5588211D78F4A36C3A2 /* RustBridge.swift in Sources */,
+				A66BF9AD76ED5F63DBD1021E /* StoreKitBillingManager.swift in Sources */,
 				3F9CDD4B73DDAA9556DCD2FC /* WebShellViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

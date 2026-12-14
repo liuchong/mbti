@@ -7,40 +7,94 @@ use crate::assessment::{
     serialize_report_answers, valid_report_id, CONTINUOUS_BASE_COUNT, CONTINUOUS_BATCH_SIZE,
     DEFAULT_QUESTION_COUNT,
 };
+use crate::billing::{process_webhook_event, verify_webhook_signature, BillingWebhookEvent};
 use crate::content::{
     career_by_slug, growth_task_by_id, growth_task_lock_reason, personality_avatar_asset,
     valid_kind, valid_service_topic, valid_type_topic, MBTI_ICON_SVG, MBTI_LOGO_SVG,
     MIN_CHECKIN_PROOF_CHARS, PERSONALITY_ATLAS,
 };
 use crate::entitlement::{
-    EntitlementProvider, EntitlementSnapshot, FeatureGate, LocalEntitlementProvider, PlanTier,
-    FREE_CIRCLE_LIMIT,
+    mask_receipt_ref, normalize_plan_code, CommercialConfig, EntitlementSnapshot,
+    EntitlementStatus, FeatureGate, LocalEntitlementProvider, PlanTier, PurchaseGrant,
+    FREE_ACCOUNT_LIMIT, FREE_CIRCLE_LIMIT,
 };
 use crate::export::{
     build_docx, build_pdf, build_share_card_svg, cached_export_in_dir, report_lines,
 };
+use crate::license::verify_license;
 use crate::{app_ui, web_ui};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static DATA_ROOT: OnceLock<RwLock<PathBuf>> = OnceLock::new();
 static EMBEDDED_SERVER_PORT: Mutex<Option<u16>> = Mutex::new(None);
+static ACTIVE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 const MAX_HTTP_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CONCURRENT_REQUESTS: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientPlatform {
+    Web,
+    Android,
+    Ios,
+}
+
+impl ClientPlatform {
+    pub fn is_app(self) -> bool {
+        !matches!(self, Self::Web)
+    }
+}
+
+pub fn detect_client_platform(user_agent: &str) -> ClientPlatform {
+    if !user_agent.contains("MBTIApp/") {
+        ClientPlatform::Web
+    } else if user_agent.contains("(iOS)") {
+        ClientPlatform::Ios
+    } else {
+        ClientPlatform::Android
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ServerContext {
+    pub data_root: PathBuf,
+    pub commercial: CommercialConfig,
+}
+
+impl ServerContext {
+    pub fn repository(&self) -> SqliteAccountRepository {
+        SqliteAccountRepository::new(self.data_root.join("mbti-profiles.sqlite3"))
+    }
+
+    pub fn entitlement_provider(&self) -> LocalEntitlementProvider {
+        LocalEntitlementProvider::with_config(self.repository(), self.commercial.clone())
+    }
+
+    pub fn report_dir(&self) -> PathBuf {
+        self.data_root.join("reports")
+    }
+}
 
 pub fn run_desktop_server() -> std::io::Result<()> {
     let data_dir = env::var("MBTI_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("data"));
-    set_data_root(data_dir);
+    set_data_root(data_dir.clone());
     initialize_account_storage()?;
+    let ctx = Arc::new(ServerContext {
+        data_root: data_dir,
+        commercial: CommercialConfig::from_env(),
+    });
 
     let addr = env::var("MBTI_ADDR").unwrap_or_else(|_| {
         let port = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
@@ -49,11 +103,11 @@ pub fn run_desktop_server() -> std::io::Result<()> {
     let listener = TcpListener::bind(&addr)?;
     println!("MBTI running at http://{addr}");
 
-    serve_listener(listener)
+    serve_listener(listener, ctx)
 }
 
 pub fn start_embedded_server(data_root: PathBuf) -> std::io::Result<u16> {
-    set_data_root(data_root);
+    set_data_root(data_root.clone());
     initialize_account_storage()?;
     let mut state = EMBEDDED_SERVER_PORT
         .lock()
@@ -62,12 +116,16 @@ pub fn start_embedded_server(data_root: PathBuf) -> std::io::Result<u16> {
         return Ok(port);
     }
 
+    let ctx = Arc::new(ServerContext {
+        data_root,
+        commercial: CommercialConfig::from_env(),
+    });
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     thread::Builder::new()
         .name("mbti-local-server".to_string())
         .spawn(move || {
-            if let Err(error) = serve_listener(listener) {
+            if let Err(error) = serve_listener(listener, ctx) {
                 eprintln!("embedded MBTI server failed: {error}");
             }
         })?;
@@ -76,14 +134,32 @@ pub fn start_embedded_server(data_root: PathBuf) -> std::io::Result<u16> {
 }
 
 pub fn start_ephemeral_test_server(data_root: PathBuf) -> std::io::Result<u16> {
-    set_data_root(data_root);
-    initialize_account_storage()?;
+    start_ephemeral_test_server_with_config(
+        data_root,
+        CommercialConfig {
+            default_tier: PlanTier::Pro,
+            preview_switch_enabled: true,
+            ..CommercialConfig::default()
+        },
+    )
+}
+
+pub fn start_ephemeral_test_server_with_config(
+    data_root: PathBuf,
+    commercial: CommercialConfig,
+) -> std::io::Result<u16> {
+    set_data_root(data_root.clone());
+    initialize_account_storage_in(&data_root)?;
+    let ctx = Arc::new(ServerContext {
+        data_root,
+        commercial,
+    });
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     thread::Builder::new()
         .name("mbti-test-server".to_string())
         .spawn(move || {
-            let _ = serve_listener(listener);
+            let _ = serve_listener(listener, ctx);
         })?;
     Ok(port)
 }
@@ -107,28 +183,70 @@ pub fn account_repository() -> SqliteAccountRepository {
     SqliteAccountRepository::new(data_root().join("mbti-profiles.sqlite3"))
 }
 
-pub fn entitlement_provider() -> LocalEntitlementProvider {
-    LocalEntitlementProvider::new(account_repository())
+pub fn sync_native_store_entitlement(
+    provider_name: &str,
+    plan_code: &str,
+    product_id: &str,
+    receipt_ref: &str,
+    purchased_at: i64,
+    expires_at: Option<i64>,
+    auto_renew: bool,
+) -> rusqlite::Result<()> {
+    let repo = account_repository();
+    repo.initialize()?;
+    let provider = LocalEntitlementProvider::new(repo);
+    let snap = provider.snapshot_at(now_unix_secs());
+    let norm_plan = normalize_plan_code(plan_code, expires_at);
+    if snap.status == EntitlementStatus::Active
+        && snap.provider == provider_name
+        && snap.receipt_ref.as_deref() == Some(receipt_ref.trim())
+        && snap.plan_code == norm_plan
+        && snap.expires_at == expires_at
+        && snap.auto_renew == auto_renew
+    {
+        return Ok(());
+    }
+    let _ = provider.activate_grant(&PurchaseGrant {
+        provider: provider_name.to_string(),
+        plan_code: norm_plan,
+        product_id: product_id.to_string(),
+        receipt_ref: receipt_ref.to_string(),
+        purchased_at,
+        expires_at,
+        auto_renew,
+        event_id: None,
+        note: "应用商店已购项目同步".to_string(),
+    })?;
+    Ok(())
 }
 
-pub fn entitlement_snapshot() -> EntitlementSnapshot {
-    entitlement_provider().snapshot()
+pub fn clear_native_store_entitlement(provider_name: &str, reason: &str) -> rusqlite::Result<()> {
+    let repo = account_repository();
+    repo.initialize()?;
+    let provider = LocalEntitlementProvider::new(repo);
+    provider.sync_store_entitlement(provider_name, None, reason)
 }
 
 pub fn initialize_account_storage() -> std::io::Result<()> {
-    let repository = account_repository();
+    initialize_account_storage_in(&data_root())
+}
+
+fn initialize_account_storage_in(root: &Path) -> std::io::Result<()> {
+    let repository = SqliteAccountRepository::new(root.join("mbti-profiles.sqlite3"));
     repository
         .initialize()
         .map_err(|error| std::io::Error::other(format!("initialize profile database: {error}")))?;
-    migrate_legacy_reports(&repository)
+    migrate_legacy_reports(&repository, &root.join("reports"))
 }
 
-fn migrate_legacy_reports(repository: &SqliteAccountRepository) -> std::io::Result<()> {
+fn migrate_legacy_reports(
+    repository: &SqliteAccountRepository,
+    directory: &Path,
+) -> std::io::Result<()> {
     let account_id = repository
         .active_account_id()
         .map_err(|error| std::io::Error::other(format!("load active account: {error}")))?;
-    let directory = report_storage_dir();
-    let Ok(entries) = fs::read_dir(&directory) else {
+    let Ok(entries) = fs::read_dir(directory) else {
         return Ok(());
     };
     for entry in entries.flatten() {
@@ -139,7 +257,7 @@ fn migrate_legacy_reports(repository: &SqliteAccountRepository) -> std::io::Resu
         let Some(report_id) = path.file_stem().and_then(|value| value.to_str()) else {
             continue;
         };
-        let Some(answers) = load_report_answers_from_file(report_id) else {
+        let Some(answers) = load_report_answers_from_dir(directory, report_id) else {
             continue;
         };
         let result = score(&answers);
@@ -170,21 +288,21 @@ fn migrate_legacy_reports(repository: &SqliteAccountRepository) -> std::io::Resu
     Ok(())
 }
 
-pub fn account_snapshot() -> Option<AccountSnapshot> {
-    let repo = account_repository();
+fn account_snapshot_in(ctx: &ServerContext) -> Option<AccountSnapshot> {
+    let repo = ctx.repository();
     if let Ok(snap) = repo.snapshot() {
         return Some(snap);
     }
-    let _ = initialize_account_storage();
+    let _ = initialize_account_storage_in(&ctx.data_root);
     repo.snapshot().ok()
 }
 
-pub fn report_storage_dir() -> PathBuf {
-    data_root().join("reports")
-}
-
-pub fn save_report_answers(report_id: &str, answers: &HashMap<String, i32>) -> std::io::Result<()> {
-    let dir = report_storage_dir();
+fn save_report_answers_in(
+    ctx: &ServerContext,
+    report_id: &str,
+    answers: &HashMap<String, i32>,
+) -> std::io::Result<()> {
+    let dir = ctx.report_dir();
     fs::create_dir_all(&dir)?;
     fs::write(
         dir.join(format!("{report_id}.answers")),
@@ -192,12 +310,11 @@ pub fn save_report_answers(report_id: &str, answers: &HashMap<String, i32>) -> s
     )
 }
 
-fn load_report_answers_from_file(report_id: &str) -> Option<HashMap<String, i32>> {
+fn load_report_answers_from_dir(dir: &Path, report_id: &str) -> Option<HashMap<String, i32>> {
     if !valid_report_id(report_id) {
         return None;
     }
-    let content =
-        fs::read_to_string(report_storage_dir().join(format!("{report_id}.answers"))).ok()?;
+    let content = fs::read_to_string(dir.join(format!("{report_id}.answers"))).ok()?;
     let mut answers = HashMap::new();
     for line in content.lines() {
         let mut parts = line.splitn(2, '=');
@@ -216,42 +333,81 @@ fn load_report_answers_from_file(report_id: &str) -> Option<HashMap<String, i32>
     }
 }
 
-pub fn load_report_answers(report_id: &str) -> Option<HashMap<String, i32>> {
+fn load_report_answers_in(ctx: &ServerContext, report_id: &str) -> Option<HashMap<String, i32>> {
     if !valid_report_id(report_id) {
         return None;
     }
-    if let Ok(Some(stored)) = account_repository().find_assessment_by_id(report_id) {
+    if let Ok(Some(stored)) = ctx.repository().find_assessment_by_id(report_id) {
         if !stored.answers.is_empty() {
             return Some(stored.answers);
         }
     }
-    load_report_answers_from_file(report_id)
+    load_report_answers_from_dir(&ctx.report_dir(), report_id)
 }
 
-fn serve_listener(listener: TcpListener) -> std::io::Result<()> {
-    for stream in listener.incoming().flatten() {
-        match catch_unwind(AssertUnwindSafe(|| handle(stream))) {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => eprintln!("request failed: {err}"),
-            Err(_) => eprintln!("request panicked; server kept alive"),
+struct RequestSlotGuard;
+
+impl Drop for RequestSlotGuard {
+    fn drop(&mut self) {
+        ACTIVE_REQUESTS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn serve_listener(listener: TcpListener, ctx: Arc<ServerContext>) -> std::io::Result<()> {
+    for mut stream in listener.incoming().flatten() {
+        if ACTIVE_REQUESTS.load(Ordering::Acquire) >= MAX_CONCURRENT_REQUESTS {
+            let _ = respond(
+                &mut stream,
+                "503 Service Unavailable",
+                "text/plain; charset=utf-8",
+                b"Server busy, please retry",
+                None,
+            );
+            continue;
+        }
+        ACTIVE_REQUESTS.fetch_add(1, Ordering::AcqRel);
+        let ctx_cloned = Arc::clone(&ctx);
+        if thread::Builder::new()
+            .name("mbti-http-worker".to_string())
+            .spawn(move || {
+                let _guard = RequestSlotGuard;
+                let _ = stream.set_nodelay(true);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                match catch_unwind(AssertUnwindSafe(|| handle(stream, &ctx_cloned))) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => eprintln!("request failed: {err}"),
+                    Err(_) => eprintln!("request panicked; server kept alive"),
+                }
+            })
+            .is_err()
+        {
+            ACTIVE_REQUESTS.fetch_sub(1, Ordering::AcqRel);
         }
     }
     Ok(())
 }
 
-fn content_length(head: &[u8]) -> std::io::Result<usize> {
-    let head = String::from_utf8_lossy(head);
-    for line in head.lines() {
+fn header_value<'a>(head: &'a str, target_name: &str) -> Option<&'a str> {
+    for line in head.lines().skip(1) {
         if let Some((name, value)) = line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("content-length") {
-                return value.trim().parse::<usize>().map_err(|_| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "invalid HTTP Content-Length",
-                    )
-                });
+            if name.trim().eq_ignore_ascii_case(target_name) {
+                return Some(value.trim());
             }
         }
+    }
+    None
+}
+
+fn content_length(head: &[u8]) -> std::io::Result<usize> {
+    let head = String::from_utf8_lossy(head);
+    if let Some(raw) = header_value(&head, "content-length") {
+        return raw.parse::<usize>().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid HTTP Content-Length",
+            )
+        });
     }
     Ok(0)
 }
@@ -402,30 +558,69 @@ fn parse_team_members_from_fields(fields: &HashMap<String, String>) -> Vec<TeamM
     members
 }
 
-fn handle(mut stream: TcpStream) -> std::io::Result<()> {
+#[derive(Serialize)]
+struct EntitlementTransactionDto {
+    id: String,
+    provider: String,
+    plan_code: String,
+    product_id: String,
+    action: String,
+    receipt_ref: String,
+    purchased_at: i64,
+    expires_at: Option<i64>,
+    note: String,
+    created_at: i64,
+}
+
+#[derive(Serialize)]
+struct EntitlementApiResponse {
+    tier: &'static str,
+    status: &'static str,
+    plan_code: String,
+    product_id: Option<String>,
+    provider: String,
+    source: String,
+    receipt_ref: Option<String>,
+    purchased_at: Option<i64>,
+    expires_at: Option<i64>,
+    auto_renew: bool,
+    preview_switch_enabled: bool,
+    transactions: Vec<EntitlementTransactionDto>,
+}
+
+fn handle(mut stream: TcpStream, ctx: &ServerContext) -> std::io::Result<()> {
     let raw = read_http_request(&mut stream)?;
-    let request = String::from_utf8_lossy(&raw).into_owned();
-    let (head, body) = request.split_once("\r\n\r\n").unwrap_or((&request, ""));
+    let header_split = raw
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    let head = String::from_utf8_lossy(&raw[..header_split]).into_owned();
+    let body_bytes = if header_split + 4 <= raw.len() {
+        &raw[header_split + 4..]
+    } else {
+        &[][..]
+    };
+    let body = String::from_utf8_lossy(body_bytes);
+
     let request_line = head.lines().next().unwrap_or_default();
     let route: Vec<&str> = request_line.split_whitespace().collect();
     let method = route.first().copied().unwrap_or("GET");
     let target = route.get(1).copied().unwrap_or("/");
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let query_params = parse_query_params(query);
-    let app_request = head.lines().any(|line| {
-        line.get(..11)
-            .map(|prefix| prefix.eq_ignore_ascii_case("user-agent:"))
-            .unwrap_or(false)
-            && line.contains("MBTIApp/")
-    });
 
-    let entitlement = entitlement_snapshot();
+    let user_agent = header_value(&head, "user-agent").unwrap_or_default();
+    let platform = detect_client_platform(user_agent);
+    let app_request = platform.is_app();
+
+    let provider = ctx.entitlement_provider();
+    let entitlement = provider.snapshot_at(now_unix_secs());
     let is_pro = entitlement.tier == PlanTier::Pro;
 
     match (method, path) {
         // ==================== Home ====================
         ("GET", "/") => {
-            let snapshot = account_snapshot();
+            let snapshot = account_snapshot_in(ctx);
             let html = if app_request {
                 app_ui::render_home_page(snapshot.as_ref(), &entitlement)
             } else {
@@ -438,7 +633,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         ("GET", "/test") => {
             let continuous = query_params.get("continuous").map(String::as_str) == Some("1");
             let restart = query_params.get("restart").map(String::as_str) == Some("1");
-            let snapshot = account_snapshot();
+            let snapshot = account_snapshot_in(ctx);
 
             if continuous {
                 if !is_pro {
@@ -446,6 +641,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                         app_request,
                         FeatureGate::DeepAssessment,
                         &entitlement,
+                        "/test?continuous=1",
                     );
                     return respond_html(&mut stream, &html);
                 }
@@ -456,9 +652,9 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     .map(|best| best.question_count + CONTINUOUS_BATCH_SIZE);
                 if restart {
                     if let (Ok(account_id), Some(target_count)) =
-                        (account_repository().active_account_id(), target_count)
+                        (ctx.repository().active_account_id(), target_count)
                     {
-                        let _ = account_repository().clear_draft(&account_id, target_count);
+                        let _ = ctx.repository().clear_draft(&account_id, target_count);
                     }
                 }
                 let page = if app_request {
@@ -478,12 +674,13 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                         app_request,
                         FeatureGate::DeepAssessment,
                         &entitlement,
+                        &format!("/test?questions={question_count}"),
                     );
                     return respond_html(&mut stream, &html);
                 }
                 if restart {
-                    if let Ok(account_id) = account_repository().active_account_id() {
-                        let _ = account_repository().clear_draft(&account_id, question_count);
+                    if let Ok(account_id) = ctx.repository().active_account_id() {
+                        let _ = ctx.repository().clear_draft(&account_id, question_count);
                     }
                 }
                 let html = if app_request {
@@ -496,7 +693,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/api/draft") => {
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let continuous = fields.get("continuous").map(String::as_str) == Some("1");
             let requested_count = fields
                 .get("question_count")
@@ -507,6 +704,15 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             } else {
                 normalize_question_count(Some(requested_count))
             };
+            if !is_pro && (continuous || question_count > 40) {
+                return respond(
+                    &mut stream,
+                    "402 Payment Required",
+                    "text/plain; charset=utf-8",
+                    b"Pro entitlement required for deep assessment drafts",
+                    None,
+                );
+            }
             let step = fields
                 .get("step")
                 .and_then(|value| value.parse::<usize>().ok())
@@ -528,7 +734,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                         .map(|val| (key.clone(), val.clamp(-3, 3)))
                 })
                 .collect::<HashMap<_, _>>();
-            let repository = account_repository();
+            let repository = ctx.repository();
             let saved = repository.active_account_id().and_then(|account_id| {
                 repository.save_draft(&AssessmentDraft {
                     account_id,
@@ -559,9 +765,24 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         ("POST", "/report") => {
             let continuous = query_params.get("continuous").map(String::as_str) == Some("1");
-            let submitted_answers = parse_answers(body);
+            let submitted_answers = parse_answers(&body);
+            if !is_pro && (continuous || submitted_answers.len() > 40) {
+                let html = render_pro_gate_page(
+                    app_request,
+                    FeatureGate::DeepAssessment,
+                    &entitlement,
+                    "/test?questions=80",
+                );
+                return respond(
+                    &mut stream,
+                    "402 Payment Required",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                    None,
+                );
+            }
             let mut answers = if continuous {
-                account_snapshot()
+                account_snapshot_in(ctx)
                     .and_then(|snapshot| snapshot.best)
                     .filter(|best| best.question_count >= CONTINUOUS_BASE_COUNT)
                     .map(|best| best.answers)
@@ -579,10 +800,25 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                 );
             }
+            if !is_pro && answers.len() > 40 {
+                let html = render_pro_gate_page(
+                    app_request,
+                    FeatureGate::DeepAssessment,
+                    &entitlement,
+                    "/test?questions=80",
+                );
+                return respond(
+                    &mut stream,
+                    "402 Payment Required",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                    None,
+                );
+            }
             let result = score(&answers);
             let report_id = create_report_id(&answers, &result.kind);
-            let saved = save_report_answers(&report_id, &answers).and_then(|_| {
-                let repository = account_repository();
+            let saved = save_report_answers_in(ctx, &report_id, &answers).and_then(|_| {
+                let repository = ctx.repository();
                 let account_id = repository
                     .active_account_id()
                     .map_err(|error| std::io::Error::other(format!("active account: {error}")))?;
@@ -620,6 +856,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     app_request,
                     FeatureGate::ReportExportsAndCard,
                     &entitlement,
+                    path,
                 );
                 return respond(
                     &mut stream,
@@ -633,7 +870,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .trim_start_matches("/report/")
                 .strip_suffix("/card.svg")
                 .unwrap_or_default();
-            if let Some(answers) = load_report_answers(report_id) {
+            if let Some(answers) = load_report_answers_in(ctx, report_id) {
                 let result = score(&answers);
                 let svg = build_share_card_svg(&result);
                 let disposition = if query_params.get("download").map(String::as_str) == Some("1") {
@@ -671,6 +908,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     app_request,
                     FeatureGate::ReportExportsAndCard,
                     &entitlement,
+                    path,
                 );
                 return respond(
                     &mut stream,
@@ -688,10 +926,10 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             } else {
                 ("", "")
             };
-            if let Some(answers) = load_report_answers(report_id) {
+            if let Some(answers) = load_report_answers_in(ctx, report_id) {
                 let result = score(&answers);
                 if let Some(bytes) =
-                    cached_export_in_dir(&report_storage_dir(), report_id, &result, format)
+                    cached_export_in_dir(&ctx.report_dir(), report_id, &result, format)
                 {
                     let (content_type, extension) = if format == "docx" {
                         ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx")
@@ -721,7 +959,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         ("GET", path) if path.starts_with("/report/") => {
             let report_id = path.trim_start_matches("/report/").trim_end_matches('/');
-            if let Some(answers) = load_report_answers(report_id) {
+            if let Some(answers) = load_report_answers_in(ctx, report_id) {
                 let result = score(&answers);
                 let html = if app_request {
                     app_ui::render_report_page(&answers, &result, Some(report_id), &entitlement)
@@ -746,6 +984,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     app_request,
                     FeatureGate::ReportExportsAndCard,
                     &entitlement,
+                    "/pro",
                 );
                 return respond(
                     &mut stream,
@@ -755,7 +994,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                 );
             }
-            let answers = parse_answers(body);
+            let answers = parse_answers(&body);
             let result = score(&answers);
             let bytes = build_docx(&report_lines(&result));
             respond(
@@ -776,6 +1015,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     app_request,
                     FeatureGate::ReportExportsAndCard,
                     &entitlement,
+                    "/pro",
                 );
                 return respond(
                     &mut stream,
@@ -785,7 +1025,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                 );
             }
-            let answers = parse_answers(body);
+            let answers = parse_answers(&body);
             let result = score(&answers);
             let bytes = build_pdf(&report_lines(&result));
             respond(
@@ -802,7 +1042,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         // ==================== History & Accounts & Backup ====================
         ("GET", "/history") => {
-            let snapshot = account_snapshot();
+            let snapshot = account_snapshot_in(ctx);
             let html = if app_request {
                 app_ui::render_history_page(snapshot.as_ref(), &entitlement)
             } else {
@@ -812,7 +1052,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("GET", "/accounts") => {
-            if let Some(snapshot) = account_snapshot() {
+            if let Some(snapshot) = account_snapshot_in(ctx) {
                 let notice = query_params.get("notice").map(String::as_str);
                 let error = query_params.get("error").map(String::as_str);
                 let html = if app_request {
@@ -833,12 +1073,20 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/accounts/create") => {
-            let fields = parse_form_fields(body);
+            if !is_pro {
+                let count = account_snapshot_in(ctx)
+                    .map(|s| s.accounts.len())
+                    .unwrap_or(0);
+                if count >= FREE_ACCOUNT_LIMIT {
+                    return respond_redirect(&mut stream, "/accounts?notice=pro_limit");
+                }
+            }
+            let fields = parse_form_fields(&body);
             let name = fields
                 .get("display_name")
                 .map(String::as_str)
                 .unwrap_or_default();
-            match account_repository().create_account(name) {
+            match ctx.repository().create_account(name) {
                 Ok(_) => respond_redirect(&mut stream, "/"),
                 Err(error) => respond(
                     &mut stream,
@@ -851,12 +1099,12 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/accounts/switch") => {
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let id = fields
                 .get("account_id")
                 .map(String::as_str)
                 .unwrap_or_default();
-            match account_repository().switch_account(id) {
+            match ctx.repository().switch_account(id) {
                 Ok(()) => respond_redirect(&mut stream, "/"),
                 Err(_) => respond(
                     &mut stream,
@@ -869,7 +1117,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/accounts/rename") => {
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let id = fields
                 .get("account_id")
                 .map(String::as_str)
@@ -878,7 +1126,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .get("display_name")
                 .map(String::as_str)
                 .unwrap_or_default();
-            match account_repository().rename_account(id, name) {
+            match ctx.repository().rename_account(id, name) {
                 Ok(()) => respond_redirect(&mut stream, "/accounts?notice=renamed"),
                 Err(_) => respond(
                     &mut stream,
@@ -891,12 +1139,12 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/accounts/delete") => {
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let id = fields
                 .get("account_id")
                 .map(String::as_str)
                 .unwrap_or_default();
-            match account_repository().delete_account(id) {
+            match ctx.repository().delete_account(id) {
                 Ok(()) => respond_redirect(&mut stream, "/accounts?notice=deleted"),
                 Err(_) => respond(
                     &mut stream,
@@ -908,7 +1156,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             }
         }
 
-        ("GET", "/accounts/backup.json") => match account_repository().export_backup_json() {
+        ("GET", "/accounts/backup.json") => match ctx.repository().export_backup_json() {
             Ok(json) => respond(
                 &mut stream,
                 "200 OK",
@@ -930,10 +1178,10 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             let raw_json = if trimmed.starts_with('{') {
                 trimmed.to_string()
             } else {
-                let fields = parse_form_fields(body);
+                let fields = parse_form_fields(&body);
                 fields.get("backup_json").cloned().unwrap_or_default()
             };
-            match account_repository().import_backup_json(&raw_json) {
+            match ctx.repository().import_backup_json(&raw_json) {
                 Ok(summary) => {
                     if trimmed.starts_with('{') {
                         let resp = format!(
@@ -977,7 +1225,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             let html = if app_request {
                 app_ui::render_types_page()
             } else {
-                web_ui::render_types_page()
+                web_ui::render_types_page(&entitlement)
             };
             respond_html(&mut stream, &html)
         }
@@ -1014,7 +1262,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         // ==================== Careers Explorer ====================
         ("GET", "/careers") => {
-            let snapshot = account_snapshot();
+            let snapshot = account_snapshot_in(ctx);
             let cat = query_params.get("category").map(String::as_str);
             let kind = query_params.get("kind").map(String::as_str);
             let q = query_params.get("q").map(String::as_str);
@@ -1029,7 +1277,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         ("GET", path) if path.starts_with("/careers/") => {
             let slug = path.trim_start_matches("/careers/").trim_end_matches('/');
             if let Some(entry) = career_by_slug(slug) {
-                let snapshot = account_snapshot();
+                let snapshot = account_snapshot_in(ctx);
                 let html = if app_request {
                     app_ui::render_career_detail_page(entry, snapshot.as_ref(), &entitlement)
                 } else {
@@ -1049,11 +1297,11 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         // ==================== Compatibility ====================
         ("GET", "/compatibility") => {
-            let snapshot = account_snapshot();
+            let snapshot = account_snapshot_in(ctx);
             let html = if app_request {
                 app_ui::render_compatibility_landing(snapshot.as_ref())
             } else {
-                web_ui::render_compatibility_landing(snapshot.as_ref())
+                web_ui::render_compatibility_landing(snapshot.as_ref(), &entitlement)
             };
             respond_html(&mut stream, &html)
         }
@@ -1103,7 +1351,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             let html = if app_request {
                 app_ui::render_compare_page(left.as_deref(), right.as_deref())
             } else {
-                web_ui::render_compare_page(left.as_deref(), right.as_deref())
+                web_ui::render_compare_page(left.as_deref(), right.as_deref(), &entitlement)
             };
             respond_html(&mut stream, &html)
         }
@@ -1126,7 +1374,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 let html = if app_request {
                     app_ui::render_compare_page(Some(&left), Some(&right))
                 } else {
-                    web_ui::render_compare_page(Some(&left), Some(&right))
+                    web_ui::render_compare_page(Some(&left), Some(&right), &entitlement)
                 };
                 respond_html(&mut stream, &html)
             } else {
@@ -1142,7 +1390,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         // ==================== Relationship Circle ====================
         ("GET", "/circle") => {
-            let snapshot = account_snapshot();
+            let snapshot = account_snapshot_in(ctx);
             let notice = query_params.get("notice").map(String::as_str);
             let html = if app_request {
                 app_ui::render_circle_page(snapshot.as_ref(), &entitlement, notice)
@@ -1153,7 +1401,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/circle/add") => {
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let name = fields.get("name").map(String::as_str).unwrap_or_default();
             let relation_role = fields
                 .get("relation_role")
@@ -1174,14 +1422,14 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 );
             }
             if !is_pro {
-                let current_count = account_snapshot()
+                let current_count = account_snapshot_in(ctx)
                     .map(|s| s.circle_contacts.len())
                     .unwrap_or(0);
                 if current_count >= FREE_CIRCLE_LIMIT {
                     return respond_redirect(&mut stream, "/circle?notice=pro_limit");
                 }
             }
-            let repo = account_repository();
+            let repo = ctx.repository();
             let added = repo
                 .active_account_id()
                 .and_then(|acc| repo.add_circle_contact(&acc, name, relation_role, &kind, note));
@@ -1198,12 +1446,12 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/circle/delete") => {
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let contact_id = fields
                 .get("contact_id")
                 .map(String::as_str)
                 .unwrap_or_default();
-            let repo = account_repository();
+            let repo = ctx.repository();
             let _ = repo
                 .active_account_id()
                 .and_then(|acc| repo.delete_circle_contact(&acc, contact_id));
@@ -1212,7 +1460,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         // ==================== Team Dynamics Analyzer ====================
         ("GET", "/team") => {
-            let snapshot = account_snapshot();
+            let snapshot = account_snapshot_in(ctx);
             let selected_id = query_params.get("id").map(String::as_str);
             let from_circle = query_params.get("from_circle").map(String::as_str) == Some("1");
             let error = query_params.get("error").map(String::as_str);
@@ -1239,8 +1487,8 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/team/analyze") => {
-            let snapshot = account_snapshot();
-            let fields = parse_form_fields(body);
+            let snapshot = account_snapshot_in(ctx);
+            let fields = parse_form_fields(&body);
             let members = parse_team_members_from_fields(&fields);
             let (preview, error) = if members.len() >= 2 {
                 (Some(members), None)
@@ -1275,6 +1523,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     app_request,
                     FeatureGate::CircleAndTeamTools,
                     &entitlement,
+                    "/team",
                 );
                 return respond(
                     &mut stream,
@@ -1284,7 +1533,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                 );
             }
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let name = fields
                 .get("team_name")
                 .map(String::as_str)
@@ -1293,7 +1542,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             if members.len() < 2 {
                 return respond_redirect(&mut stream, "/team?error=need_two");
             }
-            let repo = account_repository();
+            let repo = ctx.repository();
             match repo
                 .active_account_id()
                 .and_then(|acc| repo.save_team_workspace(&acc, name, &members))
@@ -1310,12 +1559,12 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/team/delete") => {
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let team_id = fields
                 .get("team_id")
                 .map(String::as_str)
                 .unwrap_or_default();
-            let repo = account_repository();
+            let repo = ctx.repository();
             let _ = repo
                 .active_account_id()
                 .and_then(|acc| repo.delete_team_workspace(&acc, team_id));
@@ -1324,7 +1573,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         // ==================== Growth Check-ins & Observation Journal ====================
         ("GET", "/journal") => {
-            let snapshot = account_snapshot();
+            let snapshot = account_snapshot_in(ctx);
             let kind_override = query_params
                 .get("kind")
                 .map(|s| s.to_ascii_uppercase())
@@ -1353,8 +1602,12 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         ("POST", "/journal/start") => {
             if !is_pro {
-                let html =
-                    render_pro_gate_page(app_request, FeatureGate::GrowthJournal, &entitlement);
+                let html = render_pro_gate_page(
+                    app_request,
+                    FeatureGate::GrowthJournal,
+                    &entitlement,
+                    "/journal",
+                );
                 return respond(
                     &mut stream,
                     "402 Payment Required",
@@ -1363,13 +1616,13 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                 );
             }
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let kind = fields
                 .get("kind")
                 .map(|s| s.trim().to_ascii_uppercase())
                 .filter(|s| valid_kind(s))
                 .unwrap_or_else(|| "INTP".to_string());
-            let repo = account_repository();
+            let repo = ctx.repository();
             let _ = repo
                 .active_account_id()
                 .and_then(|acc| repo.start_growth_plan(&acc, &kind));
@@ -1378,8 +1631,12 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         ("POST", "/journal/reset") => {
             if !is_pro {
-                let html =
-                    render_pro_gate_page(app_request, FeatureGate::GrowthJournal, &entitlement);
+                let html = render_pro_gate_page(
+                    app_request,
+                    FeatureGate::GrowthJournal,
+                    &entitlement,
+                    "/journal",
+                );
                 return respond(
                     &mut stream,
                     "402 Payment Required",
@@ -1388,13 +1645,13 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                 );
             }
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let kind = fields
                 .get("kind")
                 .map(|s| s.trim().to_ascii_uppercase())
                 .filter(|s| valid_kind(s))
                 .unwrap_or_else(|| "INTP".to_string());
-            let repo = account_repository();
+            let repo = ctx.repository();
             let _ = repo
                 .active_account_id()
                 .and_then(|acc| repo.reset_growth_plan(&acc, &kind));
@@ -1403,8 +1660,12 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         ("POST", "/journal/checkin") => {
             if !is_pro {
-                let html =
-                    render_pro_gate_page(app_request, FeatureGate::GrowthJournal, &entitlement);
+                let html = render_pro_gate_page(
+                    app_request,
+                    FeatureGate::GrowthJournal,
+                    &entitlement,
+                    "/journal",
+                );
                 return respond(
                     &mut stream,
                     "402 Payment Required",
@@ -1413,7 +1674,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                 );
             }
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let kind = fields
                 .get("kind")
                 .map(|s| s.trim().to_ascii_uppercase())
@@ -1435,10 +1696,9 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 return respond_redirect(&mut stream, &format!("/journal?kind={kind}"));
             };
 
-            let repo = account_repository();
+            let repo = ctx.repository();
             if completed {
-                // Safeguard 1: Sequential stage unlock verification
-                let completed_ids: std::collections::HashSet<String> = account_snapshot()
+                let completed_ids: std::collections::HashSet<String> = account_snapshot_in(ctx)
                     .map(|snap| {
                         snap.growth_checkins
                             .iter()
@@ -1453,7 +1713,6 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                         &format!("/journal?kind={kind}&notice=locked"),
                     );
                 }
-                // Safeguard 2: Mandatory real completion reflection (>= 8 chars)
                 if proof_note.chars().count() < MIN_CHECKIN_PROOF_CHARS {
                     return respond_redirect(
                         &mut stream,
@@ -1488,8 +1747,12 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
 
         ("POST", "/journal/note") => {
             if !is_pro {
-                let html =
-                    render_pro_gate_page(app_request, FeatureGate::GrowthJournal, &entitlement);
+                let html = render_pro_gate_page(
+                    app_request,
+                    FeatureGate::GrowthJournal,
+                    &entitlement,
+                    "/journal",
+                );
                 return respond(
                     &mut stream,
                     "402 Payment Required",
@@ -1498,7 +1761,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                     None,
                 );
             }
-            let fields = parse_form_fields(body);
+            let fields = parse_form_fields(&body);
             let category = fields
                 .get("category")
                 .map(String::as_str)
@@ -1509,7 +1772,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
                 .unwrap_or("steady");
             let title = fields.get("title").map(String::as_str).unwrap_or_default();
             let note_body = fields.get("body").map(String::as_str).unwrap_or_default();
-            let repo = account_repository();
+            let repo = ctx.repository();
             let _ = repo.active_account_id().and_then(|acc| {
                 repo.add_growth_note(&acc, category, energy_level, title, note_body)
             });
@@ -1517,21 +1780,36 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         }
 
         ("POST", "/journal/delete-note") => {
-            let fields = parse_form_fields(body);
+            if !is_pro {
+                let html = render_pro_gate_page(
+                    app_request,
+                    FeatureGate::GrowthJournal,
+                    &entitlement,
+                    "/journal",
+                );
+                return respond(
+                    &mut stream,
+                    "402 Payment Required",
+                    "text/html; charset=utf-8",
+                    html.as_bytes(),
+                    None,
+                );
+            }
+            let fields = parse_form_fields(&body);
             let note_id = fields
                 .get("note_id")
                 .map(String::as_str)
                 .unwrap_or_default();
-            let repo = account_repository();
+            let repo = ctx.repository();
             let _ = repo
                 .active_account_id()
                 .and_then(|acc| repo.delete_growth_note(&acc, note_id));
             respond_redirect(&mut stream, "/journal")
         }
 
-        // ==================== Services, Theory, Pro, Privacy ====================
+        // ==================== Services, Theory, Pro, Privacy, Terms, Billing ====================
         ("GET", "/services") => {
-            let snapshot = account_snapshot();
+            let snapshot = account_snapshot_in(ctx);
             let html = if app_request {
                 app_ui::render_services_page(None, snapshot.as_ref(), &entitlement)
             } else {
@@ -1543,7 +1821,7 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
         ("GET", path) if path.starts_with("/services/") => {
             let topic = path.trim_start_matches("/services/").trim_end_matches('/');
             if valid_service_topic(topic) {
-                let snapshot = account_snapshot();
+                let snapshot = account_snapshot_in(ctx);
                 let html = if app_request {
                     app_ui::render_services_page(Some(topic), snapshot.as_ref(), &entitlement)
                 } else {
@@ -1565,25 +1843,57 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             let html = if app_request {
                 app_ui::render_theory_page()
             } else {
-                web_ui::render_theory_page()
+                web_ui::render_theory_page(&entitlement)
             };
             respond_html(&mut stream, &html)
         }
 
         ("GET", "/pro") => {
+            let notice = query_params.get("notice").map(String::as_str);
+            let error = query_params.get("error").map(String::as_str);
+            let next = query_params
+                .get("next")
+                .map(|s| safe_redirect_target(Some(s), "/pro"));
+            let gate = query_params.get("gate").map(String::as_str);
+            let txs = provider.recent_transactions(8);
             let html = if app_request {
-                app_ui::render_pro_page(&entitlement)
+                app_ui::render_pro_page(
+                    platform,
+                    &entitlement,
+                    provider.config(),
+                    &txs,
+                    notice,
+                    error,
+                    next.as_deref(),
+                    gate,
+                )
             } else {
-                web_ui::render_pro_page(&entitlement)
+                web_ui::render_pro_page(
+                    &entitlement,
+                    provider.config(),
+                    &txs,
+                    notice,
+                    error,
+                    next.as_deref(),
+                    gate,
+                )
             };
             respond_html(&mut stream, &html)
         }
 
         ("POST", "/pro/mode") => {
-            let fields = parse_form_fields(body);
+            if !entitlement.preview_switch_enabled {
+                return respond(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain; charset=utf-8",
+                    b"Preview switch is disabled in commercial mode",
+                    None,
+                );
+            }
+            let fields = parse_form_fields(&body);
             let tier_raw = fields.get("tier").map(String::as_str).unwrap_or("pro");
             let redirect_to = safe_redirect_target(fields.get("next").map(String::as_str), "/pro");
-            let provider = entitlement_provider();
             if tier_raw == "reset" {
                 let _ = provider.clear_preview_tier();
             } else if let Some(tier) = PlanTier::parse(tier_raw) {
@@ -1592,11 +1902,200 @@ fn handle(mut stream: TcpStream) -> std::io::Result<()> {
             respond_redirect(&mut stream, &redirect_to)
         }
 
+        ("POST", "/pro/activate") => {
+            if platform == ClientPlatform::Ios {
+                return respond(
+                    &mut stream,
+                    "403 Forbidden",
+                    "text/plain; charset=utf-8",
+                    b"Offline license activation is disabled on iOS; use App Store in-app purchase",
+                    None,
+                );
+            }
+            let fields = parse_form_fields(&body);
+            let license_key = fields
+                .get("license_key")
+                .map(String::as_str)
+                .unwrap_or_default();
+            let next_target = safe_redirect_target(fields.get("next").map(String::as_str), "/pro");
+            let pubkey = provider
+                .config()
+                .license_pubkey_hex
+                .as_deref()
+                .unwrap_or_default();
+            match verify_license(pubkey, license_key, now_unix_secs()) {
+                Ok(payload) => {
+                    let grant = payload.to_purchase_grant();
+                    match provider.activate_grant(&grant) {
+                        Ok(_) => {
+                            let dest = if next_target == "/pro" {
+                                "/pro?notice=activated".to_string()
+                            } else {
+                                next_target
+                            };
+                            respond_redirect(&mut stream, &dest)
+                        }
+                        Err(err) => respond(
+                            &mut stream,
+                            "500 Internal Server Error",
+                            "text/plain; charset=utf-8",
+                            format!("activate license: {err}").as_bytes(),
+                            None,
+                        ),
+                    }
+                }
+                Err(err) => {
+                    respond_redirect(&mut stream, &format!("/pro?error={}", err.query_code()))
+                }
+            }
+        }
+
+        ("POST", "/pro/restore") => {
+            let now = now_unix_secs();
+            let refreshed = provider.snapshot_at(now);
+            if refreshed.status == EntitlementStatus::Expired {
+                let stored_status = ctx
+                    .repository()
+                    .get_entitlement_value("active_status")
+                    .ok()
+                    .flatten();
+                if stored_status.as_deref() == Some("active") {
+                    let _ = provider.mark_expired(
+                        &refreshed.provider,
+                        refreshed.receipt_ref.as_deref().unwrap_or(""),
+                        refreshed.expires_at,
+                        "权益刷新检测到订阅已到期",
+                        None,
+                    );
+                }
+            }
+            let notice = match refreshed.status {
+                EntitlementStatus::Active | EntitlementStatus::Preview => "restored_active",
+                EntitlementStatus::Expired => "restored_expired",
+                EntitlementStatus::Revoked => "restored_revoked",
+                EntitlementStatus::Free => "restored_free",
+            };
+            respond_redirect(&mut stream, &format!("/pro?notice={notice}"))
+        }
+
+        ("GET", "/api/entitlement") => {
+            let txs = provider
+                .recent_transactions(10)
+                .into_iter()
+                .map(|tx| EntitlementTransactionDto {
+                    id: tx.id,
+                    provider: tx.provider,
+                    plan_code: tx.plan_code,
+                    product_id: tx.product_id,
+                    action: tx.action,
+                    receipt_ref: mask_receipt_ref(&tx.receipt_ref),
+                    purchased_at: tx.purchased_at,
+                    expires_at: tx.expires_at,
+                    note: tx.note,
+                    created_at: tx.created_at,
+                })
+                .collect();
+            let resp = EntitlementApiResponse {
+                tier: entitlement.tier.as_str(),
+                status: entitlement.status.as_str(),
+                plan_code: entitlement.plan_code.clone(),
+                product_id: entitlement.product_id.clone(),
+                provider: entitlement.provider.clone(),
+                source: entitlement.source.clone(),
+                receipt_ref: entitlement.receipt_ref.as_deref().map(mask_receipt_ref),
+                purchased_at: entitlement.purchased_at,
+                expires_at: entitlement.expires_at,
+                auto_renew: entitlement.auto_renew,
+                preview_switch_enabled: entitlement.preview_switch_enabled,
+                transactions: txs,
+            };
+            let json = serde_json::to_string_pretty(&resp).unwrap_or_else(|_| "{}".to_string());
+            respond(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                json.as_bytes(),
+                None,
+            )
+        }
+
+        ("POST", "/api/billing/webhook") => {
+            let Some(secret) = provider.config().webhook_secret.as_deref() else {
+                return respond(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "application/json; charset=utf-8",
+                    br#"{"ok":false,"error":"billing webhook secret not configured"}"#,
+                    None,
+                );
+            };
+            let sig = header_value(&head, "x-mbti-signature").unwrap_or_default();
+            let now = now_unix_secs();
+            if let Err(err) = verify_webhook_signature(secret, sig, body_bytes, now) {
+                let payload = serde_json::json!({ "ok": false, "error": err });
+                return respond(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json; charset=utf-8",
+                    payload.to_string().as_bytes(),
+                    None,
+                );
+            }
+            let event: BillingWebhookEvent = match serde_json::from_slice(body_bytes) {
+                Ok(v) => v,
+                Err(err) => {
+                    let payload =
+                        serde_json::json!({ "ok": false, "error": format!("invalid json: {err}") });
+                    return respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        payload.to_string().as_bytes(),
+                        None,
+                    );
+                }
+            };
+            match process_webhook_event(&provider, provider.config(), &event, now) {
+                Ok(outcome) => {
+                    let json = serde_json::to_string(&outcome).unwrap_or_else(|_| "{}".to_string());
+                    respond(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        json.as_bytes(),
+                        None,
+                    )
+                }
+                Err(err) => {
+                    let payload = serde_json::json!({ "ok": false, "error": err });
+                    respond(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        payload.to_string().as_bytes(),
+                        None,
+                    )
+                }
+            }
+        }
+
         ("GET", "/privacy") => {
             let html = if app_request {
-                app_ui::render_privacy_page()
+                app_ui::render_privacy_page(provider.config().support_email.as_deref())
             } else {
-                web_ui::render_privacy_page()
+                web_ui::render_privacy_page(
+                    &entitlement,
+                    provider.config().support_email.as_deref(),
+                )
+            };
+            respond_html(&mut stream, &html)
+        }
+
+        ("GET", "/terms") => {
+            let html = if app_request {
+                app_ui::render_terms_page(provider.config().support_email.as_deref())
+            } else {
+                web_ui::render_terms_page(&entitlement, provider.config().support_email.as_deref())
             };
             respond_html(&mut stream, &html)
         }
@@ -1672,11 +2171,12 @@ fn render_pro_gate_page(
     app_request: bool,
     gate: FeatureGate,
     entitlement: &EntitlementSnapshot,
+    next_path: &str,
 ) -> String {
     if app_request {
-        app_ui::render_pro_gate_page(gate, entitlement)
+        app_ui::render_pro_gate_page(gate, entitlement, next_path)
     } else {
-        web_ui::render_pro_gate_page(gate, entitlement)
+        web_ui::render_pro_gate_page(gate, entitlement, next_path)
     }
 }
 
@@ -1700,7 +2200,7 @@ fn respond_html(stream: &mut TcpStream, html: &str) -> std::io::Result<()> {
 fn respond_redirect(stream: &mut TcpStream, location: &str) -> std::io::Result<()> {
     let body = format!("See other: {location}");
     let headers = format!(
-        "HTTP/1.1 303 See Other\r\nLocation: {location}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\r\n",
+        "HTTP/1.1 303 See Other\r\nLocation: {location}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: no-referrer\r\n\r\n",
         body.len()
     );
     stream.write_all(headers.as_bytes())?;
@@ -1716,7 +2216,7 @@ fn respond(
     disposition: Option<&str>,
 ) -> std::io::Result<()> {
     let mut headers = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: no-referrer\r\n",
         body.len()
     );
     if let Some(disposition) = disposition {
@@ -1808,6 +2308,26 @@ mod tests {
         assert_eq!(
             safe_redirect_target(Some("/ok\r\nSet-Cookie: a=1"), "/pro"),
             "/pro"
+        );
+    }
+
+    #[test]
+    fn detects_client_platforms_consistently() {
+        assert_eq!(
+            detect_client_platform("Mozilla/5.0 (Macintosh; Intel Mac OS X)"),
+            ClientPlatform::Web
+        );
+        assert_eq!(
+            detect_client_platform("Mozilla/5.0 MBTIApp/1.0 (iOS)"),
+            ClientPlatform::Ios
+        );
+        assert_eq!(
+            detect_client_platform("Mozilla/5.0 MBTIApp/1.0 (Android)"),
+            ClientPlatform::Android
+        );
+        assert_eq!(
+            detect_client_platform("Mozilla/5.0 MBTIApp/1.0"),
+            ClientPlatform::Android
         );
     }
 }

@@ -1,6 +1,6 @@
 pub use crate::web_css::CSS;
 
-use crate::account_store::{AccountSnapshot, TeamMember};
+use crate::account_store::{AccountSnapshot, EntitlementTransaction, TeamMember};
 use crate::assessment::{
     continuous_questions, dimension_interpretation, dimension_title, normalize_question_count,
     preference_clarity_copy, score, staged_questions_for_count, ResultModel, StagedQuestion,
@@ -16,7 +16,9 @@ use crate::content::{
     MIN_CHECKIN_PROOF_CHARS, PERSONALITY_KINDS,
 };
 use crate::entitlement::{
-    commercial_plans, EntitlementSnapshot, FeatureGate, PlanTier, FREE_CIRCLE_LIMIT,
+    commercial_plans, format_unix_date, mask_receipt_ref, plan_label, provider_label,
+    CommercialConfig, EntitlementSnapshot, FeatureGate, PlanTier, FREE_ACCOUNT_LIMIT,
+    FREE_CIRCLE_LIMIT,
 };
 use crate::export::escape_html;
 use crate::ui_charts::{
@@ -65,7 +67,7 @@ fn shell_start(title: &str, entitlement: Option<&EntitlementSnapshot>) -> String
 
 fn shell_end() -> &'static str {
     r#"<footer class="site-footer">
-  <span>MBTI 专业版 · 本地离线 SQLite 存储 · 科学自我探索工具</span>
+  <span>MBTI 专业版 · 离线优先本地存储 · 科学自我探索工具</span>
   <nav>
     <a href="/theory">理论与八维</a>
     <a href="/compare">双型对比</a>
@@ -75,30 +77,56 @@ fn shell_end() -> &'static str {
     <a href="/history">测评记录</a>
     <a href="/pro">Pro 权益</a>
     <a href="/privacy">隐私与边界</a>
+    <a href="/terms">服务条款</a>
   </nav>
 </footer></body></html>"#
 }
 
-fn pro_lock_card(gate: FeatureGate, next_path: &str) -> String {
+fn encode_query_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => {
+                out.push('%');
+                out.push_str(&format!("{byte:02X}"));
+            }
+        }
+    }
+    out
+}
+
+fn pro_lock_card(gate: FeatureGate, entitlement: &EntitlementSnapshot, next_path: &str) -> String {
+    let encoded_next = encode_query_component(next_path);
+    let preview_btn = if entitlement.preview_switch_enabled {
+        format!(
+            r#"<form method="post" action="/pro/mode" style="margin:0">
+      <input type="hidden" name="tier" value="pro">
+      <input type="hidden" name="next" value="{}">
+      <button type="submit">切换为 Pro 预览视角</button>
+    </form>"#,
+            escape_html(next_path)
+        )
+    } else {
+        String::new()
+    };
     format!(
         r#"<div class="pro-lock-box">
   <div>
-    <span class="tier-pill tier-free">Pro 专业版解锁模块</span>
+    <span class="tier-pill tier-free">Pro 专业版解锁</span>
     <h3>{}</h3>
     <p>{}</p>
   </div>
   <div class="hero-actions">
-    <a class="primary" href="/pro">查看 Pro 专业版权益</a>
-    <form method="post" action="/pro/mode" style="margin:0">
-      <input type="hidden" name="tier" value="pro">
-      <input type="hidden" name="next" value="{}">
-      <button type="submit">切换为 Pro 预览视角</button>
-    </form>
+    <a class="primary" href="/pro?next={encoded_next}&amp;gate={}">升级 Pro 解锁 →</a>
+    {preview_btn}
   </div>
 </div>"#,
         escape_html(gate.title()),
         escape_html(gate.summary()),
-        escape_html(next_path)
+        gate.code()
     )
 }
 
@@ -740,11 +768,21 @@ pub fn render_report_page(
             ));
         }
         html.push_str("</div>");
+        let out_pref_count = result
+            .facets
+            .iter()
+            .filter(|f| f.is_out_of_preference)
+            .count();
+        let next_facets = report_id
+            .map(|id| format!("/report/{id}#facets"))
+            .unwrap_or_else(|| "/pro".to_string());
+        html.push_str(&format!(
+            r#"<div class="notice-banner">本次测算已为你计算出全部 20 项子维度（含 {out_pref_count} 项反偏好亮点）、8 项荣格功能活跃分与 22 章专属档案，升级 Pro 即可完整查看并导出。</div>"#
+        ));
         html.push_str(&pro_lock_card(
             FeatureGate::FacetsAndCognitive,
-            &report_id
-                .map(|id| format!("/report/{id}#facets"))
-                .unwrap_or_else(|| "/pro".to_string()),
+            entitlement,
+            &next_facets,
         ));
     }
     html.push_str("</article>");
@@ -776,10 +814,13 @@ pub fn render_report_page(
         }
         html.push_str("</div>");
     } else {
+        let next_cog = report_id
+            .map(|id| format!("/report/{id}#cognitive"))
+            .unwrap_or_else(|| "/pro".to_string());
         html.push_str(&format!(
             r#"<p>你的前四意识功能栈：<b>{}</b></p>{}"#,
             escape_html(&profile.functions_conscious.join(" → ")),
-            pro_lock_card(FeatureGate::FacetsAndCognitive, "/pro")
+            pro_lock_card(FeatureGate::FacetsAndCognitive, entitlement, &next_cog)
         ));
     }
     html.push_str("</article>");
@@ -824,7 +865,14 @@ pub fn render_report_page(
                 .collect::<String>(),
         ));
     } else {
-        html.push_str(&pro_lock_card(FeatureGate::FacetsAndCognitive, "/pro"));
+        let next_lg = report_id
+            .map(|id| format!("/report/{id}#loop-grip"))
+            .unwrap_or_else(|| "/pro".to_string());
+        html.push_str(&pro_lock_card(
+            FeatureGate::FacetsAndCognitive,
+            entitlement,
+            &next_lg,
+        ));
     }
     html.push_str("</article>");
 
@@ -918,7 +966,14 @@ pub fn render_report_page(
             result.kind
         ));
     } else {
-        html.push_str(&pro_lock_card(FeatureGate::CareerExplorer, "/careers"));
+        let next_career = report_id
+            .map(|id| format!("/report/{id}#career"))
+            .unwrap_or_else(|| "/careers".to_string());
+        html.push_str(&pro_lock_card(
+            FeatureGate::CareerExplorer,
+            entitlement,
+            &next_career,
+        ));
     }
     html.push_str("</article>");
 
@@ -998,7 +1053,15 @@ pub fn render_report_page(
                 result.kind
             ));
         } else {
-            html.push_str(&pro_lock_card(FeatureGate::ReportExportsAndCard, "/pro"));
+            let next_export = format!("/report/{id}#share-card");
+            html.push_str(
+                r#"<div class="quote-note"><b>22 章完整导出目录预览：</b>涵盖核心画像、四维指标、20 项子维度、荣格八维与阴影栈、Loop/Grip 脱困手册、职业战略与避坑、简历 STAR 面试、六大深度专题、16 型关系协调地图与科学使用边界。</div>"#,
+            );
+            html.push_str(&pro_lock_card(
+                FeatureGate::ReportExportsAndCard,
+                entitlement,
+                &next_export,
+            ));
         }
         html.push_str("</article>");
     }
@@ -1082,22 +1145,31 @@ pub fn render_accounts_page(
     notice: Option<&str>,
     error: Option<&str>,
 ) -> String {
+    let is_pro = entitlement.tier == PlanTier::Pro;
     let mut html = shell_start("MBTI | 多档案管理与 JSON 备份恢复", Some(entitlement));
     html.push_str(r#"<main class="content-page">
 <section class="content-intro">
   <p class="eyebrow">OFFLINE-FIRST DATA SOVEREIGNTY</p>
   <h1>本地多档案管理与数据备份</h1>
-  <p>Web 与移动 App 共享同一本机 SQLite 仓储（涵盖测评记录、草稿、亲友关系簿、团队工作区、30/90 天打卡与观察日记），并保留标准 SyncProvider 同步接口。</p>
+  <p>全部测评记录、草稿、亲友关系簿、团队工作区与成长观察日记均安全保存在本地设备中。单档案管理与全量 JSON 备份导出/恢复永久免费，Pro 专业版支持建立多个工作、生活或家人独立档案。</p>
 </section>"#);
 
     if let Some(msg) = notice {
-        let label = match msg {
-            "renamed" => "档案名称已更新。",
-            "deleted" => "选定档案已安全删除。",
-            "restored" => "JSON 备份已通过结构校验并成功导入本机 SQLite！",
-            _ => "操作已完成。",
+        let (is_warn, label) = match msg {
+            "renamed" => (false, "档案名称已更新。"),
+            "deleted" => (false, "选定档案已安全删除。"),
+            "restored" => (false, "JSON 备份已通过结构校验并成功导入！"),
+            "pro_limit" => (
+                true,
+                "免费体验版支持维护 1 个独立档案（含无限次测评与永久免费 JSON 备份）。升级 Pro 可新建多个工作、生活或伴侣独立档案。",
+            ),
+            _ => (false, "操作已完成。"),
         };
-        html.push_str(&format!(r#"<div class="notice-banner">✓ {label}</div>"#));
+        html.push_str(&format!(
+            r#"<div class="notice-banner{}">{}</div>"#,
+            if is_warn { " warn" } else { "" },
+            label
+        ));
     }
     if let Some(err) = error {
         let msg = match err {
@@ -1156,20 +1228,33 @@ pub fn render_accounts_page(
         }
         html.push_str("</div>");
     }
-    html.push_str(r#"</div></article>
+    html.push_str(
+        r#"</div></article>
 <article class="card">
   <h2>新建独立本地档案</h2>
-  <p>适合分别追踪「工作状态」「生活状态」或为伴侣、家人建立独立测评与成长空间。</p>
-  <form class="form-grid" method="post" action="/accounts/create">
+  <p>适合分别追踪「工作状态」「生活状态」或为伴侣、家人建立独立测评与成长空间。</p>"#,
+    );
+    if is_pro || snapshot.accounts.len() < FREE_ACCOUNT_LIMIT {
+        html.push_str(
+            r#"<form class="form-grid" method="post" action="/accounts/create">
     <div class="form-field">
       <label for="new-acc-name">档案名称</label>
       <input id="new-acc-name" name="display_name" maxlength="24" required placeholder="例如：工作人格档案">
     </div>
     <button class="primary" type="submit">创建并立即切换</button>
-  </form>
-  <hr style="margin:22px 0;border:0;border-top:1px solid var(--line)">
-  <h2>全量 JSON 备份导出与校验恢复</h2>
-  <p>更换设备或重装前可一键导出全部档案、测评、关系簿、团队、打卡与观察日记为 JSON；导入时严格校验字段白名单，损坏 JSON 不会影响当前库。</p>
+  </form>"#,
+        );
+    } else {
+        html.push_str(&pro_lock_card(
+            FeatureGate::MultiProfiles,
+            entitlement,
+            "/accounts",
+        ));
+    }
+    html.push_str(
+        r#"<hr style="margin:22px 0;border:0;border-top:1px solid var(--line)">
+  <h2>全量 JSON 备份导出与校验恢复（永久免费）</h2>
+  <p>更换设备或重装前可一键导出全部档案、测评、关系簿、团队、打卡与观察日记为 JSON；导入时严格校验字段白名单，损坏 JSON 不会影响当前数据。</p>
   <div class="hero-actions" style="margin:12px 0">
     <a class="primary" href="/accounts/backup.json" download>下载全量备份 (.json)</a>
   </div>
@@ -1185,13 +1270,14 @@ pub fn render_accounts_page(
     <button type="submit">校验并安全导入恢复</button>
   </form>
   <script>document.getElementById('web-backup-file')?.addEventListener('change',e=>{const f=e.target.files?.[0];if(!f)return;const r=new FileReader();r.onload=()=>{const ta=document.getElementById('backup-json');if(ta)ta.value=String(r.result||'');};r.readAsText(f);});</script>
-</article></div></main>"#);
+</article></div></main>"#,
+    );
     html.push_str(shell_end());
     html
 }
 
-pub fn render_types_page() -> String {
-    let mut html = shell_start("MBTI | 16 型人格深度百科图鉴", None);
+pub fn render_types_page(entitlement: &EntitlementSnapshot) -> String {
+    let mut html = shell_start("MBTI | 16 型人格深度百科图鉴", Some(entitlement));
     html.push_str(r#"<main class="content-page">
 <section class="editorial-hero">
   <div>
@@ -1368,6 +1454,7 @@ pub fn render_type_page(
         if !is_pro {
             html.push_str(&pro_lock_card(
                 FeatureGate::FullTopicGuides,
+                entitlement,
                 &format!("/type/{kind}/{}", domain.slug()),
             ));
         }
@@ -1402,24 +1489,18 @@ pub fn render_type_page(
   <article class="story-card wide"><span class="card-index">05</span><h3>荣格八维认知全栈（主 4 + 阴影 4）</h3>
     <div class="narrative-columns">
       <div><h3>意识主栈 1–4</h3><ul class="clean-list">{}</ul></div>
-      <div><h3>阴影栈 5–8</h3><ul class="clean-list">{}</ul><p style="margin-top:10px;font-size:13px">{}</p></div>
+      <div><h3>阴影栈 5–8</h3>{}</div>
     </div>
   </article>
   <article class="story-card wide"><span class="card-index">06</span><h3>Loop 内耗与 Grip 高压脱困</h3>
-    <div class="loop-grip-grid">
-      <section class="loop-card"><h3>{}</h3><p>{}</p><p><b>诱因：</b>{}</p><ul class="clean-list">{}</ul></section>
-      <section class="grip-card"><h3>{}</h3><p>{}</p><p><b>诱因：</b>{}</p><ul class="clean-list">{}</ul></section>
-    </div>
+    {}
   </article>
   <article class="story-card wide"><span class="card-index">07</span><h3>职业战略、适配细分岗位与避坑预警</h3>
     <p>{}</p>
     <div class="badge-row" style="margin:10px 0 14px">{}</div>
     <p><b>沟通口诀：</b>{} · <b>团队定位：</b>{}</p>
-    <div class="deep-grid" style="margin:14px 0">
-      <section><h3>理想环境标尺</h3><ul class="clean-list"><li><b>协作密度：</b>{}</li><li><b>自主度：</b>{}</li><li><b>反馈周期：</b>{}</li></ul></section>
-      <section><h3>高消耗避坑方向</h3><ul class="clean-list">{}</ul></section>
-    </div>
-    <div class="hero-actions">
+    {}
+    <div class="hero-actions" style="margin-top:14px">
       <a class="primary" href="/type/{kind}/career">阅读 {kind} 完整职业与面试专栏 →</a>
       <a href="/careers?kind={kind}">浏览 {kind} 适配岗位说明书</a>
     </div>
@@ -1447,20 +1528,37 @@ pub fn render_type_page(
                 .enumerate()
                 .map(|(i, f)| format!("<li><b>{}</b>：{}</li>", ["主导", "辅助", "第三", "劣势"][i], escape_html(f)))
                 .collect::<String>(),
-            p.functions_shadow
-                .iter()
-                .enumerate()
-                .map(|(i, f)| format!("<li><b>{}</b>：{}</li>", ["5 对立", "6 批评", "7 盲点", "8 魔鬼"][i], escape_html(f)))
-                .collect::<String>(),
-            escape_html(p.shadow_summary),
-            escape_html(p.loop_pattern.name),
-            escape_html(p.loop_pattern.symptoms),
-            escape_html(p.loop_pattern.triggers),
-            p.loop_pattern.recovery.iter().map(|r| format!("<li>{}</li>", escape_html(r))).collect::<String>(),
-            escape_html(p.grip_pattern.name),
-            escape_html(p.grip_pattern.symptoms),
-            escape_html(p.grip_pattern.triggers),
-            p.grip_pattern.recovery.iter().map(|r| format!("<li>{}</li>", escape_html(r))).collect::<String>(),
+            if is_pro {
+                format!(
+                    r#"<ul class="clean-list">{}</ul><p style="margin-top:10px;font-size:13px">{}</p>"#,
+                    p.functions_shadow
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| format!("<li><b>{}</b>：{}</li>", ["5 对立", "6 批评", "7 盲点", "8 魔鬼"][i], escape_html(f)))
+                        .collect::<String>(),
+                    escape_html(p.shadow_summary)
+                )
+            } else {
+                pro_lock_card(FeatureGate::FacetsAndCognitive, entitlement, &format!("/type/{kind}"))
+            },
+            if is_pro {
+                format!(
+                    r#"<div class="loop-grip-grid">
+      <section class="loop-card"><h3>{}</h3><p>{}</p><p><b>诱因：</b>{}</p><ul class="clean-list">{}</ul></section>
+      <section class="grip-card"><h3>{}</h3><p>{}</p><p><b>诱因：</b>{}</p><ul class="clean-list">{}</ul></section>
+    </div>"#,
+                    escape_html(p.loop_pattern.name),
+                    escape_html(p.loop_pattern.symptoms),
+                    escape_html(p.loop_pattern.triggers),
+                    p.loop_pattern.recovery.iter().map(|r| format!("<li>{}</li>", escape_html(r))).collect::<String>(),
+                    escape_html(p.grip_pattern.name),
+                    escape_html(p.grip_pattern.symptoms),
+                    escape_html(p.grip_pattern.triggers),
+                    p.grip_pattern.recovery.iter().map(|r| format!("<li>{}</li>", escape_html(r))).collect::<String>(),
+                )
+            } else {
+                pro_lock_card(FeatureGate::FacetsAndCognitive, entitlement, &format!("/type/{kind}"))
+            },
             escape_html(career_prof.mission_statement),
             rec_jobs
                 .iter()
@@ -1468,14 +1566,24 @@ pub fn render_type_page(
                 .collect::<String>(),
             escape_html(p.communication.motto),
             escape_html(p.workplace_role),
-            escape_html(career_prof.ideal_work_env.collaboration_density),
-            escape_html(career_prof.ideal_work_env.autonomy_need),
-            escape_html(career_prof.ideal_work_env.feedback_cycle),
-            career_prof
-                .pitfall_careers
-                .iter()
-                .map(|pit| format!("<li><b>{}</b>：{}</li>", escape_html(pit.title), escape_html(pit.why_draining)))
-                .collect::<String>(),
+            if is_pro {
+                format!(
+                    r#"<div class="deep-grid" style="margin:14px 0">
+      <section><h3>理想环境标尺</h3><ul class="clean-list"><li><b>协作密度：</b>{}</li><li><b>自主度：</b>{}</li><li><b>反馈周期：</b>{}</li></ul></section>
+      <section><h3>高消耗避坑方向</h3><ul class="clean-list">{}</ul></section>
+    </div>"#,
+                    escape_html(career_prof.ideal_work_env.collaboration_density),
+                    escape_html(career_prof.ideal_work_env.autonomy_need),
+                    escape_html(career_prof.ideal_work_env.feedback_cycle),
+                    career_prof
+                        .pitfall_careers
+                        .iter()
+                        .map(|pit| format!("<li><b>{}</b>：{}</li>", escape_html(pit.title), escape_html(pit.why_draining)))
+                        .collect::<String>(),
+                )
+            } else {
+                pro_lock_card(FeatureGate::CareerExplorer, entitlement, &format!("/type/{kind}"))
+            },
             p.famous_figures
                 .iter()
                 .map(|f| format!(r#"<div class="famous-card"><b>{}</b><small>{}</small><p>{}</p></div>"#, escape_html(f.name), escape_html(f.domain), escape_html(f.analysis)))
@@ -1690,6 +1798,7 @@ pub fn render_career_detail_page(
     } else {
         html.push_str(&pro_lock_card(
             FeatureGate::CareerExplorer,
+            entitlement,
             &format!("/careers/{}", entry.slug),
         ));
     }
@@ -1699,12 +1808,18 @@ pub fn render_career_detail_page(
     html
 }
 
-pub fn render_compatibility_landing(snapshot: Option<&AccountSnapshot>) -> String {
+pub fn render_compatibility_landing(
+    snapshot: Option<&AccountSnapshot>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
     let default_left = snapshot
         .and_then(|s| s.best.as_ref())
         .map(|b| b.kind.as_str())
         .unwrap_or("INTP");
-    let mut html = shell_start("MBTI | 16×16 荣格关系动力学与交流配合引擎", None);
+    let mut html = shell_start(
+        "MBTI | 16×16 荣格关系动力学与交流配合引擎",
+        Some(entitlement),
+    );
     html.push_str(r#"<main class="content-page">
 <section class="pair-hero">
   <div>
@@ -1986,6 +2101,7 @@ pub fn render_compatibility_page(
     } else {
         html.push_str(&pro_lock_card(
             FeatureGate::FullPairPlaybook,
+            entitlement,
             &format!("/compatibility/{left}/{right}"),
         ));
     }
@@ -1995,11 +2111,18 @@ pub fn render_compatibility_page(
     html
 }
 
-pub fn render_compare_page(left: Option<&str>, right: Option<&str>) -> String {
+pub fn render_compare_page(
+    left: Option<&str>,
+    right: Option<&str>,
+    entitlement: &EntitlementSnapshot,
+) -> String {
     let l = left.unwrap_or("INTP");
     let r = right.unwrap_or("INTJ");
     let cmp = compare_types(l, r);
-    let mut html = shell_start(&format!("{l} vs {r} | 双型深度对比与易混辨析"), None);
+    let mut html = shell_start(
+        &format!("{l} vs {r} | 双型深度对比与易混辨析"),
+        Some(entitlement),
+    );
     html.push_str(r#"<main class="content-page">
 <section class="content-intro">
   <p class="eyebrow">SIDE-BY-SIDE DISAMBIGUATION</p>
@@ -2112,9 +2235,13 @@ pub fn render_circle_page(
         html.push_str(&format!(
             r#"<div class="notice-banner warn">免费体验版关系簿最多保存 {FREE_CIRCLE_LIMIT} 位联系人，升级 Pro 可无限保存并一键导入团队分析。</div>"#
         ));
-        html.push_str(&pro_lock_card(FeatureGate::CircleAndTeamTools, "/circle"));
+        html.push_str(&pro_lock_card(
+            FeatureGate::CircleAndTeamTools,
+            entitlement,
+            "/circle",
+        ));
     } else if notice == Some("added") {
-        html.push_str(r#"<div class="notice-banner">✓ 联系人已写入本机 SQLite 关系簿。</div>"#);
+        html.push_str(r#"<div class="notice-banner">✓ 联系人已保存到你的关系簿。</div>"#);
     }
 
     html.push_str(r#"<div class="report-grid">
@@ -2379,7 +2506,11 @@ pub fn render_team_page(
                 analysis.division_advice.iter().map(|d| format!("<li>{}</li>", escape_html(d))).collect::<String>(),
             ));
         } else {
-            html.push_str(&pro_lock_card(FeatureGate::CircleAndTeamTools, "/team"));
+            html.push_str(&pro_lock_card(
+                FeatureGate::CircleAndTeamTools,
+                entitlement,
+                "/team",
+            ));
         }
         html.push_str("</section>");
     }
@@ -2412,9 +2543,15 @@ pub fn render_team_page(
     }
     html.push_str(
         r#"<div class="hero-actions">
-      <button class="primary" type="submit">即时生成团队动力学分析</button>
-      <button type="submit" formaction="/team/save">保存到本机 SQLite 工作区</button>
-      <a href="/team?from_circle=1">从关系簿自动带入</a>
+      <button class="primary" type="submit">即时生成团队动力学分析</button>"#,
+    );
+    if is_pro {
+        html.push_str(
+            r#"<button type="submit" formaction="/team/save">保存到本地团队工作区</button>"#,
+        );
+    }
+    html.push_str(
+        r#"<a href="/team?from_circle=1">从关系簿自动带入</a>
     </div>
   </form>
 </section></main>"#,
@@ -2531,7 +2668,39 @@ pub fn render_journal_page(
     );
 
     if !is_pro {
-        html.push_str(&pro_lock_card(FeatureGate::GrowthJournal, "/journal"));
+        html.push_str(&pro_lock_card(
+            FeatureGate::GrowthJournal,
+            entitlement,
+            &format!("/journal?kind={active_kind}"),
+        ));
+        html.push_str(
+            r#"<div class="report-grid"><article class="card"><h2>第 1 周微实验预览（免费导读）</h2>"#,
+        );
+        let first_group = &GROWTH_STAGE_GROUPS[0];
+        let first_slice = &tasks[first_group.range_start..first_group.range_end];
+        html.push_str(&format!(
+            r#"<section class="stage-card"><div class="stage-head"><div><h3>{}</h3><small style="color:var(--muted)">{}</small></div><span class="tier-pill tier-free">预览 3/15</span></div>"#,
+            first_group.title, first_group.window_label
+        ));
+        for task in first_slice {
+            html.push_str(&format!(
+                r#"<div class="stage-task"><h4>{}</h4><p><b>具体做法：</b>{}</p></div>"#,
+                escape_html(task.title),
+                escape_html(task.detail)
+            ));
+        }
+        html.push_str("</section></article><article class=\"card\"><h2>后续阶段路线 & 观察日记</h2><div class=\"form-grid\">");
+        for group in GROWTH_STAGE_GROUPS.iter().skip(1) {
+            html.push_str(&format!(
+                r#"<div class="trait-box"><h3>🔒 {} · {}</h3><p>{}</p></div>"#,
+                group.title, group.window_label, group.goal_hint
+            ));
+        }
+        html.push_str(
+            r#"<div class="trait-box"><h3>能量与行为观察日记（Pro 解锁）</h3><p>支持按职业、学习、爱情、生活、交友、成长六大领域记录高能充能与消耗时刻，并与打卡完成凭证自动联动。</p></div></div></article></div></main>"#,
+        );
+        html.push_str(shell_end());
+        return html;
     }
 
     html.push_str(
@@ -2808,8 +2977,8 @@ pub fn render_services_page(
     html
 }
 
-pub fn render_theory_page() -> String {
-    let mut html = shell_start("MBTI | 四维理论、N/P 辨析与荣格八维百科", None);
+pub fn render_theory_page(entitlement: &EntitlementSnapshot) -> String {
+    let mut html = shell_start("MBTI | 四维理论、N/P 辨析与荣格八维百科", Some(entitlement));
     html.push_str(r#"<main class="content-page">
 <section class="editorial-hero theory-hero">
   <div>
@@ -2860,32 +3029,135 @@ pub fn render_theory_page() -> String {
     html
 }
 
-pub fn render_pro_page(entitlement: &EntitlementSnapshot) -> String {
+fn gate_from_code(code: &str) -> Option<FeatureGate> {
+    match code {
+        "deep_assessment" => Some(FeatureGate::DeepAssessment),
+        "facets_cognitive" => Some(FeatureGate::FacetsAndCognitive),
+        "full_topics" => Some(FeatureGate::FullTopicGuides),
+        "career_explorer" => Some(FeatureGate::CareerExplorer),
+        "full_pair_playbook" => Some(FeatureGate::FullPairPlaybook),
+        "circle_team_tools" => Some(FeatureGate::CircleAndTeamTools),
+        "growth_journal" => Some(FeatureGate::GrowthJournal),
+        "report_exports_card" => Some(FeatureGate::ReportExportsAndCard),
+        "multi_profiles" => Some(FeatureGate::MultiProfiles),
+        _ => None,
+    }
+}
+
+pub fn render_pro_page(
+    entitlement: &EntitlementSnapshot,
+    config: &CommercialConfig,
+    transactions: &[EntitlementTransaction],
+    notice: Option<&str>,
+    error: Option<&str>,
+    next_path: Option<&str>,
+    gate_code: Option<&str>,
+) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
-    let mut html = shell_start("MBTI Pro | 专业版商业权益中心", Some(entitlement));
-    html.push_str(&format!(
-        r#"<main class="content-page">
+    let next_target = next_path.unwrap_or("/pro");
+    let mut html = shell_start("MBTI Pro | 专业版权益与订阅中心", Some(entitlement));
+    html.push_str(r#"<main class="content-page">
 <section class="content-intro">
   <p class="eyebrow">MBTI PRO COMMERCIAL SUITE</p>
   <h1>MBTI Pro 专业版权益中心</h1>
-  <p>当前状态：<span class="tier-pill {}">{}</span>（来源：{} · 提供者：{}）</p>
-</section>
-<section class="card">
-  <h2>本地体验与双视角验证开关</h2>
-  <p>为便于上架前全功能体验与 Free/Pro 门禁验收，你可在此一键切换「免费体验视角」与「Pro 专业版完整视角」。正式发版时接入 Apple StoreKit 2、Google Play Billing 或 Web 验单回调写入 SQLite <code>entitlement_state</code> 即可完成商业收款闭环。</p>
-  <div class="hero-actions" style="margin-top:12px">
-    <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="pro"><button class="{}" type="submit">切换为 Pro 完整视角</button></form>
-    <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="free"><button class="{}" type="submit">切换为 Free 免费体验视角</button></form>
-    <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="reset"><button type="submit">恢复环境变量默认策略</button></form>
+  <p>一次解锁全部深度测评、20 项子维度、荣格八维与阴影/Loop/Grip、84+ 细分职业库、96 专栏 576 节、256 组双向关系手册、无限关系簿、团队分析、90 天成长日记与 22 章 PDF/Word 导出。</p>
+</section>"#);
+
+    if let Some(code) = notice {
+        let (is_warn, msg) = match code {
+            "activated" => (
+                false,
+                "✓ Pro 专业版授权码验证通过，全部深度功能已立即解锁！",
+            ),
+            "restored_active" => (false, "✓ 权益状态已同步刷新，当前 Pro 专业版权益有效。"),
+            "restored_expired" => (
+                true,
+                "当前 Pro 订阅已到期，历史测评与个人数据仍完整保留，续费后立即恢复深度功能。",
+            ),
+            "restored_revoked" => (true, "原订单已退款或撤销，当前为免费体验版。"),
+            "restored_free" => (false, "已刷新权益状态：当前暂无有效 Pro 购买记录。"),
+            _ => (false, "权益状态已更新。"),
+        };
+        html.push_str(&format!(
+            r#"<div class="notice-banner{}">{msg}</div>"#,
+            if is_warn { " warn" } else { "" }
+        ));
+    }
+
+    if let Some(err) = error {
+        let msg = match err {
+            "unconfigured_pubkey" => {
+                "⚠ 当前部署未配置授权验证公钥，请通过系统配置或联系支持获取已签名版本。"
+            }
+            "expired_key" => "⚠ 该离线授权码已超出有效期限，请续费或使用新的有效授权码。",
+            "invalid_key" => {
+                "⚠ 授权码格式无效或签名校验未通过，请确认是否完整复制（含 MBTI-PRO- 前缀）。"
+            }
+            _ => "⚠ 无法完成激活操作，请检查后重试。",
+        };
+        html.push_str(&format!(r#"<div class="notice-banner warn">{msg}</div>"#));
+    }
+
+    if let Some(gate) = gate_code.and_then(gate_from_code) {
+        if !is_pro {
+            html.push_str(&format!(
+                r#"<div class="notice-banner">你正准备解锁：<b>{}</b> — 完成升级后将自动为你开启对应深度功能。</div>"#,
+                escape_html(gate.title())
+            ));
+        }
+    }
+
+    let expiry_display = match (is_pro, entitlement.expires_at) {
+        (true, None) => "永久有效".to_string(),
+        (_, Some(ts)) => format_unix_date(ts),
+        (false, None) => "—".to_string(),
+    };
+    let receipt_display = entitlement
+        .receipt_ref
+        .as_deref()
+        .map(mask_receipt_ref)
+        .unwrap_or_else(|| "—".to_string());
+
+    html.push_str(&format!(
+        r#"<section class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <div>
+      <h2>当前权益状态：<span class="tier-pill {}">{}</span></h2>
+      <p style="margin:6px 0 0">{}</p>
+    </div>
+    <div class="hero-actions">
+      <form method="post" action="/pro/restore" style="margin:0"><button type="submit">刷新 / 恢复购买状态</button></form>"#,
+        entitlement.status.css_class(),
+        entitlement.status.label(),
+        escape_html(&entitlement.source),
+    ));
+    if let Some(portal) = &config.customer_portal_url {
+        html.push_str(&format!(
+            r#"<a href="{}" target="_blank" rel="noopener noreferrer">管理订阅与账单 →</a>"#,
+            escape_html(portal)
+        ));
+    }
+    if is_pro && next_target != "/pro" {
+        html.push_str(&format!(
+            r#"<a class="primary" href="{}">继续回到刚才的页面 →</a>"#,
+            escape_html(next_target)
+        ));
+    }
+    html.push_str(&format!(
+        r#"</div>
+  </div>
+  <div class="pro-status-grid">
+    <div class="pro-stat"><small>当前方案</small><b>{}</b></div>
+    <div class="pro-stat"><small>激活渠道</small><b>{}</b></div>
+    <div class="pro-stat"><small>有效期</small><b>{}</b></div>
+    <div class="pro-stat"><small>凭证编号</small><b>{}</b></div>
   </div>
 </section>
 <section class="plan-grid">"#,
-        if is_pro { "tier-pro" } else { "tier-free" },
-        entitlement.tier.label(),
-        escape_html(&entitlement.source),
-        escape_html(&entitlement.provider),
-        if is_pro { "primary" } else { "" },
-        if !is_pro { "primary" } else { "" },
+        escape_html(plan_label(&entitlement.plan_code)),
+        escape_html(provider_label(&entitlement.provider)),
+        escape_html(&expiry_display),
+        escape_html(&receipt_display),
     ));
 
     for plan in commercial_plans() {
@@ -2894,16 +3166,57 @@ pub fn render_pro_page(entitlement: &EntitlementSnapshot) -> String {
         } else {
             ""
         };
+        let is_current_plan =
+            (plan.code == "free" && !is_pro) || (is_pro && entitlement.plan_code == plan.code);
+        let cta_html = match plan.code {
+            "free" => {
+                if is_current_plan {
+                    r#"<span class="tier-pill tier-smooth">当前所在版本</span>"#.to_string()
+                } else {
+                    r#"<a href="/test?questions=40">继续使用 40 题体验</a>"#.to_string()
+                }
+            }
+            "pro_annual" => {
+                if is_current_plan {
+                    r#"<span class="tier-pill tier-pro">✓ 当前已订阅</span>"#.to_string()
+                } else if let Some(url) = &config.checkout_annual_url {
+                    format!(
+                        r#"<a class="primary" href="{}" target="_blank" rel="noopener noreferrer">开通 Pro 年度会员 ({}) →</a>"#,
+                        escape_html(url),
+                        escape_html(plan.price_display)
+                    )
+                } else {
+                    r##"<a class="primary" href="#license-activate">获取授权码激活年度版 ↓</a>"##
+                        .to_string()
+                }
+            }
+            _ => {
+                if is_current_plan {
+                    r#"<span class="tier-pill tier-pro">✓ 当前已永久买断</span>"#.to_string()
+                } else if let Some(url) = &config.checkout_lifetime_url {
+                    format!(
+                        r#"<a class="primary" href="{}" target="_blank" rel="noopener noreferrer">一次性买断终身版 ({}) →</a>"#,
+                        escape_html(url),
+                        escape_html(plan.price_display)
+                    )
+                } else {
+                    r##"<a class="primary" href="#license-activate">获取授权码激活终身版 ↓</a>"##
+                        .to_string()
+                }
+            }
+        };
         html.push_str(&format!(
             r#"<article class="plan-card{hi}">
   <span class="tier-pill tier-pro">{}</span>
   <h3>{}</h3>
-  <div class="plan-price">{} <small style="font-size:13px;color:var(--muted)">{}</small></div>
+  <div class="plan-price" data-store-price="{}">{} <small style="font-size:13px;color:var(--muted)">{}</small></div>
   <p>{}</p>
-  <ul>{}</ul>
+  <ul style="flex:1">{}</ul>
+  <div class="hero-actions" style="margin-top:8px">{cta_html}</div>
 </article>"#,
             escape_html(plan.badge),
             escape_html(plan.name),
+            plan.code,
             escape_html(plan.price_display),
             escape_html(plan.billing_note),
             escape_html(plan.summary),
@@ -2914,47 +3227,130 @@ pub fn render_pro_page(entitlement: &EntitlementSnapshot) -> String {
         ));
     }
 
-    html.push_str(r#"</section>
-<section class="card">
+    html.push_str(&format!(
+        r#"</section>
+<section id="license-activate" class="card">
+  <h2>使用离线签名授权码激活 Pro</h2>
+  <p>完成桌面或网页订单后，将收到的 <code>MBTI-PRO-...</code> 授权码粘贴至下方即可离线验证签名并永久写入当前设备（支持在无网络环境核验）。</p>
+  <form class="form-grid" method="post" action="/pro/activate" style="margin-top:12px">
+    <input type="hidden" name="next" value="{}">
+    <div class="form-field">
+      <label for="license-key-input">Pro 授权码</label>
+      <textarea id="license-key-input" name="license_key" required placeholder="粘贴完整授权码，例如：MBTI-PRO-..." style="min-height:76px"></textarea>
+    </div>
+    <div class="hero-actions">
+      <button class="primary" type="submit">验证签名并立即激活 Pro</button>
+    </div>
+  </form>
+</section>
+<section class="card" style="margin-top:18px">
   <h2>Free 免费体验 vs Pro 专业版完整权益对照</h2>
   <div class="compare-table">
     <div class="compare-row"><b>测评深度</b><p>免费：40 题核心探索 + 基础四维</p><p>Pro：80 / 120 / 200 题递进校准 + 10 万+ 无限持续探索</p></div>
     <div class="compare-row"><b>报告深度</b><p>免费：核心画像、4 维、4 项子维度预览</p><p>Pro：全 20 项子维度（含反偏好）、荣格八维雷达与 5–8 阴影、Loop/Grip 脱困</p></div>
     <div class="compare-row"><b>内容专栏与职业</b><p>免费：16 型总览、96 专栏前 2 节预览、84+ 职业列表</p><p>Pro：全 96 专题 576 节完整实操剧本、84+ 职业完整说明书与求职面试避坑</p></div>
-    <div class="compare-row"><b>关系与团队</b><p>免费：基础协调度与总分、关系簿限 2 人</p><p>Pro：256 组双向交流/误解翻译/职场配合/5 场景/修复脚本、无限关系簿与 2–8 人团队分析</p></div>
-    <div class="compare-row"><b>成长与导出</b><p>免费：多档案管理与 JSON 备份</p><p>Pro：30/90 天打卡日记、22 章零缺字 PDF/Word 报告与 1080×1920 高清 SVG 名片</p></div>
+    <div class="compare-row"><b>关系与团队</b><p>免费：基础协调度与总分、关系簿限 2 人、团队四维预览</p><p>Pro：256 组双向交流/误解翻译/职场配合/5 场景/修复脚本、无限关系簿与 2–8 人团队保存</p></div>
+    <div class="compare-row"><b>档案、成长与导出</b><p>免费：1 个本地档案与永久免费全量 JSON 备份恢复</p><p>Pro：多角色独立档案、90 天打卡日记、22 章 PDF/Word 报告与 1080×1920 高清名片</p></div>
   </div>
-</section></main>"#);
+</section>"#,
+        escape_html(next_target)
+    ));
+
+    if !transactions.is_empty() {
+        html.push_str(
+            r#"<section class="card" style="margin-top:18px"><h2>近期权益变更记录</h2><div class="form-grid" style="margin-top:12px">"#,
+        );
+        for tx in transactions {
+            html.push_str(&format!(
+                r#"<div class="trait-box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <b>{} · {}</b>
+    <small style="color:var(--muted)">{} · {}</small>
+  </div>
+  <p>{}（凭证：{}）</p>
+</div>"#,
+                escape_html(plan_label(&tx.plan_code)),
+                escape_html(&tx.action),
+                escape_html(provider_label(&tx.provider)),
+                format_unix_date(tx.created_at),
+                escape_html(&tx.note),
+                escape_html(&mask_receipt_ref(&tx.receipt_ref))
+            ));
+        }
+        html.push_str("</div></section>");
+    }
+
+    html.push_str(r#"<section class="card" style="margin-top:18px">
+  <h2>常见问题（FAQ）</h2>
+  <div class="faq-list">
+    <details class="faq-item"><summary>1. 免费版和 Pro 到期后，我之前测过的报告和日记会丢失吗？</summary><p>绝对不会丢失。所有历史测评、观察日记、已保存的关系簿联系人均保留在你的本机数据库中，你随时可以浏览历史结果或通过全量 JSON 备份导出迁出，没有任何数据绑架。</p></details>
+    <details class="faq-item"><summary>2. Pro 年度会员与 Pro 终身买断版有什么区别？</summary><p>两者解锁的全部深度测评、内容专栏、职业库、关系手册与导出能力完全一致。年度会员适合先以较低年费持续使用；终身买断为一次性付费，后续不再扣费，包含持续更新的离线题库与内容升级。</p></details>
+    <details class="faq-item"><summary>3. 更换手机或重装系统后如何恢复 Pro 权益？</summary><p>在 iOS / Android 应用商店版，点击本页「刷新 / 恢复购买状态」即可通过 Apple / Google 账号自动恢复；使用离线授权码或桌面 Web 订单时，重新输入你的授权码或恢复订单记录即可。</p></details>
+    <details class="faq-item"><summary>4. 如何取消自动续费或申请退款？</summary><p>App Store 订阅可在系统「设置 → Apple ID → 订阅」中随时关闭自动续费；Google Play 订阅可在 Play 商店「付款与订阅 → 订阅」中取消。所有取消均至少在当前周期结束前 24 小时生效，完整规则见《服务条款》。</p></details>
+  </div>
+  <div class="disclosure-box">
+    <b>订阅与购买透明披露：</b>Pro 年度会员（¥98/年，或按所在地区商店货币结算）为自动续期订阅。除非在当前计费周期结束前至少 24 小时取消续订，否则系统将在周期结束前 24 小时内自动扣费续订一年。Pro 终身买断版（¥198）为一次性购买，无周期扣费。继续购买即表示你同意 <a href="/terms" style="color:var(--teal-dark);font-weight:850">《服务条款与自动续费规则》</a> 与 <a href="/privacy" style="color:var(--teal-dark);font-weight:850">《隐私政策与科学边界》</a>。
+  </div>
+</section>"#);
+
+    if entitlement.preview_switch_enabled {
+        html.push_str(&format!(
+            r#"<section class="card" style="margin-top:18px">
+  <h2>开发体验视角切换（已通过环境变量启用）</h2>
+  <p>当前环境允许在本地快速切换 Free / Pro 视角验证门禁展示；未开启该开关的公开商用包不展示此面板。</p>
+  <div class="hero-actions" style="margin-top:12px">
+    <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="pro"><button class="{}" type="submit">切换为 Pro 完整视角</button></form>
+    <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="free"><button class="{}" type="submit">切换为 Free 免费体验视角</button></form>
+    <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="reset"><button type="submit">恢复默认策略</button></form>
+  </div>
+</section>"#,
+            if is_pro { "primary" } else { "" },
+            if !is_pro { "primary" } else { "" },
+        ));
+    }
+
+    html.push_str("</main>");
     html.push_str(shell_end());
     html
 }
 
-pub fn render_pro_gate_page(gate: FeatureGate, entitlement: &EntitlementSnapshot) -> String {
+pub fn render_pro_gate_page(
+    gate: FeatureGate,
+    entitlement: &EntitlementSnapshot,
+    next_path: &str,
+) -> String {
     let mut html = shell_start(
         &format!("Pro 权益解锁 | {}", gate.title()),
         Some(entitlement),
     );
     html.push_str(r#"<main class="content-page"><section class="content-intro"><p class="eyebrow">PRO FEATURE PREVIEW</p><h1>此深度功能属于 MBTI Pro 专业版</h1></section>"#);
-    html.push_str(&pro_lock_card(gate, "/pro"));
+    html.push_str(&pro_lock_card(gate, entitlement, next_path));
     html.push_str(r#"<p style="margin-top:16px"><a href="/" style="color:var(--teal-dark);font-weight:850">← 返回首页继续免费体验 40 题与图鉴</a></p></main>"#);
     html.push_str(shell_end());
     html
 }
 
-pub fn render_privacy_page() -> String {
-    let mut html = shell_start("MBTI | 隐私政策、离线数据主权与科学边界", None);
-    html.push_str(r#"<main class="content-page">
+pub fn render_privacy_page(
+    entitlement: &EntitlementSnapshot,
+    support_email: Option<&str>,
+) -> String {
+    let contact = support_email
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("请通过应用商店详情页或发行方公开联系渠道提交反馈");
+    let mut html = shell_start("MBTI | 隐私政策、离线数据主权与科学边界", Some(entitlement));
+    html.push_str(&format!(
+        r#"<main class="content-page">
 <section class="content-intro">
   <p class="eyebrow">PRIVACY & SCIENTIFIC BOUNDARIES</p>
   <h1>隐私政策、数据主权与科学使用边界</h1>
-  <p>面向公开应用商店与桌面分发的透明合规说明。</p>
+  <p>面向公开应用商店与桌面分发的透明合规说明。请同时查阅 <a href="/terms" style="color:var(--teal-dark);font-weight:850">《服务条款、自动续费与退款协议》</a>。</p>
 </section>
 <section class="report-grid">
   <article class="card">
     <h2>1. 离线优先与零追踪隐私承诺</h2>
     <ul>
-      <li>你的所有测评答卷、个人档案、亲友关系簿、团队成员、成长打卡与观察日记默认 100% 存储在本机 SQLite 数据库中，不强制注册云账号，不向任何第三方广告商上传个人心理数据。</li>
-      <li>应用内不植入第三方行为埋点 SDK 或跨站追踪器；你可随时在「档案管理」页面导出全量明文 JSON 备份，或随时删除档案彻底清除本地数据。</li>
+      <li>你的所有测评答卷、个人档案、亲友关系簿、团队成员、成长打卡与观察日记默认 100% 存储在本地设备中，不强制注册云账号，不向任何第三方广告商上传个人心理数据。</li>
+      <li>应用内不植入第三方行为埋点 SDK 或跨站追踪器；你可随时在「档案管理」页面导出全量明文 JSON 备份，或随时删除档案彻底清除本地数据（删除最后一个档案前需先确认或卸载清理）。</li>
       <li>如你主动在移动端导出 PDF/Word/SVG/JSON 文件，系统仅调用操作系统标准分享面板交由你本人决定保存或发送去向。</li>
     </ul>
   </article>
@@ -2967,10 +3363,57 @@ pub fn render_privacy_page() -> String {
     </ul>
   </article>
   <article class="card wide">
-    <h2>3. 开源字体与第三方许可说明</h2>
-    <p>本应用导出的 PDF 与 Word（DOCX）报告内嵌基于开源 SIL Open Font License 1.1 发布的 Noto Sans SC 中文字体裁剪子集，确保跨平台打开不缺字、不乱码。</p>
+    <h2>3. 开源字体、权益凭据与联系支持</h2>
+    <p>本应用导出的 PDF 与 Word（DOCX）报告内嵌基于开源 SIL Open Font License 1.1 发布的 Noto Sans SC 中文字体裁剪子集，确保跨平台打开不缺字、不乱码。内购与授权验证仅在本机保留脱敏后的订单凭证与有效期状态。</p>
+    <p style="margin-top:8px"><b>隐私权利行使与售后联系：</b>{}</p>
   </article>
-</section></main>"#);
+</section></main>"#,
+        escape_html(contact)
+    ));
+    html.push_str(shell_end());
+    html
+}
+
+pub fn render_terms_page(entitlement: &EntitlementSnapshot, support_email: Option<&str>) -> String {
+    let contact = support_email
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("请通过应用商店订单帮助入口或发行方联系渠道提交协助请求");
+    let mut html = shell_start("MBTI | 服务条款、自动续费与退款说明", Some(entitlement));
+    html.push_str(&format!(
+        r#"<main class="content-page">
+<section class="content-intro">
+  <p class="eyebrow">TERMS OF SERVICE & BILLING POLICY</p>
+  <h1>服务条款、自动续费规则与退款说明</h1>
+  <p>使用本应用及开通 MBTI Pro 专业版权益前，请阅读以下核心商业与使用条款。</p>
+</section>
+<section class="report-grid">
+  <article class="card">
+    <h2>1. 免费服务与 Pro 专业版授权</h2>
+    <ul>
+      <li><b>免费体验版：</b>永久免费提供 40 题探索测评、16 型人格基础图鉴、256 组关系基础定级、最多 2 位关系簿记录、1 个本地档案及全量 JSON 备份恢复能力。</li>
+      <li><b>Pro 年度会员（¥98 / 年）：</b>自购买激活起一年内解锁全部深度测评、子维度与八维分析、96 专栏全量 576 节、84+ 职业深度说明书、256 组完整沟通修复脚本、多档案、无限关系簿、团队分析、90 天成长计划与 PDF/Word/名片导出。</li>
+      <li><b>Pro 终身买断版（¥198）：</b>一次性购买永久授予上述全部 Pro 本地专业能力使用权。</li>
+    </ul>
+  </article>
+  <article class="card">
+    <h2>2. 自动续订与取消方式</h2>
+    <ul>
+      <li>若你选择 Pro 年度自动续费订阅，费用将在确认购买时通过你选定的支付渠道（Apple App Store、Google Play 或网页结账渠道）扣除。</li>
+      <li>除非在当前计费周期届满前至少 24 小时关闭自动续费，否则订阅将自动续期一年，并在到期前 24 小时内扣款。</li>
+      <li>你可以随时前往 Apple 设备「设置 → Apple ID → 订阅」、Google Play「付款与订阅 → 订阅」或网页端订阅管理门户取消续费；取消后当前周期内仍享有完整 Pro 权益，到期后自动恢复为免费体验层，已有历史数据绝不删除。</li>
+    </ul>
+  </article>
+  <article class="card wide">
+    <h2>3. 退款政策、使用限制与联系我们</h2>
+    <ul>
+      <li>通过 Apple App Store 或 Google Play 购买的订单，退款审核与原路退回均遵循对应应用商店官方退款规则；通过网页渠道或授权码购买的订单如发生退款撤销，系统将同步失效对应订单激活的 Pro 权益。</li>
+      <li>离线签名授权码仅限本人自有设备合理使用，不得公开倒卖、逆向传播或用于商业批量分发。</li>
+      <li>本软件结果仅作个人成长与沟通参考，不构成医疗、心理诊断、法律或招聘决策依据。相关事宜请联系：<b>{}</b> · 返回 <a href="/pro" style="color:var(--teal-dark);font-weight:850">Pro 权益中心</a> 或 <a href="/privacy" style="color:var(--teal-dark);font-weight:850">隐私政策</a>。</li>
+    </ul>
+  </article>
+</section></main>"#,
+        escape_html(contact)
+    ));
     html.push_str(shell_end());
     html
 }

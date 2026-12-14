@@ -8,9 +8,11 @@
 src/
 ├── main.rs                  # 桌面端 CLI/HTTP 启动入口
 ├── lib.rs                   # 模块根导出、C FFI 与 Android JNI 桥接
-├── server.rs                # 轻量回环 HTTP 服务、路由分发、SQLite 初始化与静态资源
+├── server.rs                # 并发回环 HTTP 服务、平台分流、安全头、门禁检查与商业接口
 ├── account_store.rs         # 全端统一 SQLite 多档案持久化、5 类扩展业务表与 JSON 备份恢复
-├── entitlement.rs           # Freemium / Pro 权益抽象层、特性门禁与支付激活接入点
+├── entitlement.rs           # Freemium / Pro 权益引擎、有效期与撤销状态机及商业配置
+├── license.rs               # Ed25519 离线签名授权码签发与验证
+├── billing.rs               # HMAC-SHA256 商业 Webhook 验签、幂等入账与自动发码
 ├── assessment_bank.rs       # 40/80/120/200 四档题库与 100,000+ 持续探索题生成器
 ├── assessment.rs            # 7 点量表计分、20 项子维度、八维活跃度、-A/-T 稳态与相似类型
 ├── export.rs                # 22 章 Word/PDF 导出、内容摘要缓存与 1080×1920 SVG 名片海报

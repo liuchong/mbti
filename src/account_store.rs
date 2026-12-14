@@ -104,6 +104,21 @@ pub struct GrowthNote {
     pub created_at: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntitlementTransaction {
+    pub id: String,
+    pub event_id: Option<String>,
+    pub provider: String,
+    pub plan_code: String,
+    pub product_id: String,
+    pub action: String,
+    pub receipt_ref: String,
+    pub purchased_at: i64,
+    pub expires_at: Option<i64>,
+    pub note: String,
+    pub created_at: i64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AccountBackupBundle {
     pub format: String,
@@ -329,6 +344,21 @@ impl SqliteAccountRepository {
                value TEXT NOT NULL,
                updated_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS entitlement_transactions (
+               id TEXT PRIMARY KEY,
+               event_id TEXT UNIQUE,
+               provider TEXT NOT NULL,
+               plan_code TEXT NOT NULL,
+               product_id TEXT NOT NULL DEFAULT '',
+               action TEXT NOT NULL,
+               receipt_ref TEXT NOT NULL,
+               purchased_at INTEGER NOT NULL,
+               expires_at INTEGER,
+               note TEXT NOT NULL DEFAULT '',
+               created_at INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS entitlement_tx_created
+               ON entitlement_transactions(created_at DESC);
              CREATE TABLE IF NOT EXISTS sync_bindings (
                account_id TEXT NOT NULL REFERENCES local_accounts(id) ON DELETE CASCADE,
                provider TEXT NOT NULL,
@@ -432,6 +462,91 @@ impl SqliteAccountRepository {
         let connection = self.open()?;
         connection.execute("DELETE FROM entitlement_state WHERE key=?1", params![key])?;
         Ok(())
+    }
+
+    pub fn clear_entitlement_keys(&self, keys: &[&str]) -> rusqlite::Result<()> {
+        let mut connection = self.open()?;
+        let tx = connection.transaction()?;
+        for key in keys {
+            tx.execute("DELETE FROM entitlement_state WHERE key=?1", params![key])?;
+        }
+        tx.commit()
+    }
+
+    pub fn record_entitlement_transaction(
+        &self,
+        record: &EntitlementTransaction,
+    ) -> rusqlite::Result<bool> {
+        let connection = self.open()?;
+        let id = if record.id.trim().is_empty() {
+            new_id("ent")
+        } else {
+            record.id.clone()
+        };
+        let created_at = if record.created_at > 0 {
+            record.created_at
+        } else {
+            unix_time()
+        };
+        let inserted = connection.execute(
+            "INSERT OR IGNORE INTO entitlement_transactions(
+               id,event_id,provider,plan_code,product_id,action,receipt_ref,purchased_at,expires_at,note,created_at
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                id,
+                record.event_id,
+                record.provider,
+                record.plan_code,
+                record.product_id,
+                record.action,
+                record.receipt_ref,
+                record.purchased_at,
+                record.expires_at,
+                record.note,
+                created_at,
+            ],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    pub fn has_entitlement_event(&self, event_id: &str) -> rusqlite::Result<bool> {
+        let connection = self.open()?;
+        connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entitlement_transactions WHERE event_id=?1)",
+            params![event_id],
+            |row| row.get(0),
+        )
+    }
+
+    pub fn list_entitlement_transactions(
+        &self,
+        limit: usize,
+    ) -> rusqlite::Result<Vec<EntitlementTransaction>> {
+        let connection = self.open()?;
+        let mut stmt = connection.prepare(
+            "SELECT id,event_id,provider,plan_code,product_id,action,receipt_ref,purchased_at,expires_at,note,created_at
+             FROM entitlement_transactions
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit.max(1) as i64], |row| {
+                Ok(EntitlementTransaction {
+                    id: row.get(0)?,
+                    event_id: row.get(1)?,
+                    provider: row.get(2)?,
+                    plan_code: row.get(3)?,
+                    product_id: row.get(4)?,
+                    action: row.get(5)?,
+                    receipt_ref: row.get(6)?,
+                    purchased_at: row.get(7)?,
+                    expires_at: row.get(8)?,
+                    note: row.get(9)?,
+                    created_at: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn export_backup_json(&self) -> Result<String, String> {

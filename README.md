@@ -21,7 +21,7 @@
 - **成长打卡、观察日记与历史趋势**：30/90 天逐型任务打卡、情绪与情境观察记录，以及多轮历史测评的 SVG 维度演变趋势图。
 - **22 章杂志级报告导出与高清名片**：支持 Word（`.docx`）与 PDF 完整 22 章报告导出，按内容摘要自动缓存复用；内嵌按全仓字形裁剪的开源中文字体子集，保证零缺字且体积可控（PDF ≤ 5MB，DOCX ≤ 2MB）；同步支持 1080×1920 自包含高清 SVG 名片海报导出。
 - **全端统一本地 SQLite 与 JSON 备份**：桌面 Web、Android、iOS 全部使用同一套 SQLite 多档案持久化模型，支持多虚拟档案切换、草稿断点恢复与全量 JSON 备份导出/校验还原，并预留远端同步提供者接口。
-- **清晰商业化分层与隐私边界**：内置 `EntitlementProvider` 权益抽象与 `/pro` 权益说明页，支持免费体验层与 Pro 专业版预览切换，并为 StoreKit、Play Billing 与 Web 验单预留接入点；独立提供 `/privacy` 隐私与使用边界声明页。
+- **清晰商业化分层与内购/授权闭环**：内置 `EntitlementProvider` 权益引擎、交易审计账本（`entitlement_transactions`）、`/pro` 权益中心、`/privacy` 隐私政策与 `/terms` 服务条款；支持 **Apple StoreKit 2**、**Google Play Billing 7**、**Ed25519 离线签名授权码**及 **HMAC-SHA256 Webhook** 验单激活，并支持订阅到期自动降级与退款撤销。
 
 ## 本地运行（桌面 Web）
 
@@ -33,7 +33,11 @@ cargo run --release
 
 - `MBTI_ADDR`：监听地址（默认 `127.0.0.1:8080`）
 - `MBTI_DATA_DIR`：本地 SQLite 与导出缓存目录（默认 `./data`）
-- `MBTI_DEFAULT_TIER`：未设置本地权益记录时的默认体验层级（`pro` 或 `free`，默认 `pro`）
+- `MBTI_DEFAULT_TIER`：未购置权益时的默认层级（`free` 或 `pro`，商用默认 `free`）
+- `MBTI_ALLOW_PREVIEW_SWITCH`：是否显示开发期 Free/Pro 视角切换开关（默认关闭）
+- `MBTI_LICENSE_PUBKEY_HEX` / `MBTI_LICENSE_SIGNING_KEY_HEX`：Ed25519 离线签名授权码验证公钥与签发私钥（可通过 `cargo run -- license keygen/issue/verify` 管理）
+- `MBTI_BILLING_WEBHOOK_SECRET`：Web 支付订单 Webhook（`POST /api/billing/webhook`）HMAC-SHA256 验签密钥
+- `MBTI_CHECKOUT_ANNUAL_URL` / `MBTI_CHECKOUT_LIFETIME_URL` / `MBTI_CUSTOMER_PORTAL_URL` / `MBTI_SUPPORT_EMAIL`：可选 Web 结账外链、订阅管理门户与售后联系邮箱
 
 常用路由：
 
@@ -49,6 +53,7 @@ cargo run --release
 - 多档案与 JSON 备份：`http://127.0.0.1:8080/accounts`
 - 专业版权益：`http://127.0.0.1:8080/pro`
 - 隐私与边界：`http://127.0.0.1:8080/privacy`
+- 服务条款与续费说明：`http://127.0.0.1:8080/terms`
 
 ## Android 与 iOS 客户端
 

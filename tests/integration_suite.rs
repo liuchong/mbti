@@ -1,3 +1,4 @@
+use hmac::{Hmac, Mac};
 use mbti::account_store::{
     AccountRepository, AssessmentDraft, SqliteAccountRepository, StoredAssessment, TeamMember,
 };
@@ -11,13 +12,19 @@ use mbti::content::{
     profile_for, ranked_compatibility_groups, topic_content, TopicDomain, CAREER_CATEGORIES,
     CONFUSING_PRESETS, PERSONALITY_KINDS,
 };
-use mbti::entitlement::{EntitlementProvider, FeatureGate, LocalEntitlementProvider, PlanTier};
+use mbti::entitlement::{
+    CommercialConfig, EntitlementProvider, EntitlementStatus, FeatureGate,
+    LocalEntitlementProvider, PlanTier, PurchaseGrant, PRODUCT_ID_PRO_ANNUAL,
+    PRODUCT_ID_PRO_LIFETIME,
+};
 use mbti::export::{
     build_docx, build_pdf, build_share_card_svg, cached_export_in_dir, report_lines,
     BUNDLED_FONT_BYTES,
 };
-use mbti::server::start_ephemeral_test_server;
+use mbti::license::{encode_hex, generate_keypair, issue_license, LicensePayload};
+use mbti::server::{start_ephemeral_test_server, start_ephemeral_test_server_with_config};
 use mbti::ui_charts::render_history_trend_svg;
+use sha2::Sha256;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -214,7 +221,7 @@ fn font_supported_codepoints(font: &[u8]) -> HashSet<u32> {
 // ============================================================================
 #[test]
 fn unified_sqlite_backup_entitlements_and_live_http() {
-    let _guard = SERVER_TEST_LOCK.lock().unwrap();
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = make_temp_dir("http");
     let port = start_ephemeral_test_server(dir.clone()).expect("start ephemeral server");
 
@@ -244,6 +251,8 @@ fn unified_sqlite_backup_entitlements_and_live_http() {
         "/accounts",
         "/pro",
         "/privacy",
+        "/terms",
+        "/api/entitlement",
         "/health",
         "/assets/app.css",
         "/assets/app-native.css",
@@ -652,6 +661,557 @@ fn unified_sqlite_backup_entitlements_and_live_http() {
 
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&dir2);
+}
+
+fn sign_webhook_header(secret: &str, ts: i64, body: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("hmac key");
+    mac.update(ts.to_string().as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    let digest = encode_hex(&mac.finalize().into_bytes());
+    format!("t={ts},v1={digest}")
+}
+
+fn http_request_with_headers(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    content_type: Option<&str>,
+    user_agent: &str,
+    extra_headers: &[(&str, &str)],
+) -> HttpResponse {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect ephemeral server");
+    let body_bytes = body.unwrap_or("").as_bytes();
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: {user_agent}\r\nConnection: close\r\n"
+    );
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if body.is_some() {
+        let ct = content_type.unwrap_or("application/x-www-form-urlencoded");
+        req.push_str(&format!(
+            "Content-Type: {ct}\r\nContent-Length: {}\r\n",
+            body_bytes.len()
+        ));
+    }
+    req.push_str("\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .expect("write request head");
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).expect("write request body");
+    }
+    stream.flush().expect("flush request");
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read full response");
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("valid HTTP response headers");
+    let head = String::from_utf8_lossy(&raw[..split]);
+    let mut lines = head.lines();
+    let status_line = lines.next().expect("status line");
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .expect("numeric status code");
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    HttpResponse {
+        status,
+        headers,
+        body: raw[split + 4..].to_vec(),
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+// ============================================================================
+// Commercialization Acceptance: Default Free Gates, Anti-Bypass, Ed25519 License,
+// Store Parity, Expiration, Webhook HMAC + Idempotency + Refund, Concurrency
+// ============================================================================
+#[test]
+fn commercial_default_free_gates_and_anti_bypass() {
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = make_temp_dir("comm-free");
+    let cfg = CommercialConfig::default();
+    assert_eq!(cfg.default_tier, PlanTier::Free);
+    assert!(!cfg.preview_switch_enabled);
+
+    let port =
+        start_ephemeral_test_server_with_config(dir.clone(), cfg).expect("start commercial server");
+
+    // 1. Preview switch is strictly forbidden in commercial mode
+    let mode_resp = http_request(
+        port,
+        "POST",
+        "/pro/mode",
+        Some("tier=pro&next=/pro"),
+        None,
+        "Mozilla/5.0 Desktop",
+    );
+    assert_eq!(mode_resp.status, 403);
+
+    // 2. Security headers & topbar tier badges across all web pages
+    for page in [
+        "/",
+        "/types",
+        "/compatibility",
+        "/compare",
+        "/theory",
+        "/privacy",
+        "/terms",
+    ] {
+        let resp = http_request(port, "GET", page, None, None, "Mozilla/5.0 Desktop");
+        assert_eq!(resp.status, 200, "GET {page} must return 200");
+        assert_eq!(
+            resp.headers
+                .get("x-content-type-options")
+                .map(String::as_str),
+            Some("nosniff")
+        );
+        assert_eq!(
+            resp.headers.get("x-frame-options").map(String::as_str),
+            Some("SAMEORIGIN")
+        );
+        let text = resp.text();
+        assert!(
+            text.contains("免费体验"),
+            "page {page} must show free tier badge"
+        );
+    }
+
+    // /pro hides dev preview switch in commercial mode
+    let pro_web = http_request(port, "GET", "/pro", None, None, "Mozilla/5.0 Desktop");
+    assert_eq!(pro_web.status, 200);
+    assert!(!pro_web.text().contains("/pro/mode"));
+    assert!(pro_web.text().contains("/pro/activate"));
+
+    // 3. Anti-bypass on deep draft & deep report POSTs
+    let draft80 = http_request(
+        port,
+        "POST",
+        "/api/draft",
+        Some("question_count=80&step=5&q1=2"),
+        None,
+        "Mozilla/5.0 Desktop",
+    );
+    assert_eq!(draft80.status, 402);
+
+    let draft_cont = http_request(
+        port,
+        "POST",
+        "/api/draft",
+        Some("continuous=1&question_count=220&step=1&q201=1"),
+        None,
+        "Mozilla/5.0 Desktop",
+    );
+    assert_eq!(draft_cont.status, 402);
+
+    let answers80 = encode_answers_form(&answers_for_type("INTJ", 80));
+    let report80 = http_request(
+        port,
+        "POST",
+        "/report",
+        Some(&answers80),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(report80.status, 402);
+
+    let report_cont = http_request(
+        port,
+        "POST",
+        "/report?continuous=1",
+        Some("q201=2"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(report_cont.status, 402);
+
+    // 4. 40-question report succeeds and shows personalized Free preview
+    let answers40 = encode_answers_form(&answers_for_type("INTP", 40));
+    let report40 = http_request(
+        port,
+        "POST",
+        "/report",
+        Some(&answers40),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(report40.status, 303);
+    let report_path = report40.headers.get("location").unwrap().clone();
+    let report_page = http_request(port, "GET", &report_path, None, None, "Mozilla/5.0").text();
+    assert!(report_page.contains("22 章完整导出目录预览"));
+    assert!(!report_page.contains("/pro/mode"));
+
+    // 5. Multi-profile creation gated in Free, JSON backup/restore stays free
+    let create_acc = http_request(
+        port,
+        "POST",
+        "/accounts/create",
+        Some("display_name=Work"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(create_acc.status, 303);
+    assert_eq!(
+        create_acc.headers.get("location").map(String::as_str),
+        Some("/accounts?notice=pro_limit")
+    );
+    let backup_resp = http_request(
+        port,
+        "GET",
+        "/accounts/backup.json",
+        None,
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(backup_resp.status, 200);
+
+    // 6. Type encyclopedia & journal Free gating (no shadow/Loop/Grip leak, no live check-in form)
+    let type_page = http_request(port, "GET", "/type/INTP", None, None, "Mozilla/5.0").text();
+    assert!(!type_page.contains("5 对立"));
+    assert!(!type_page.contains("Ni-Si") && !type_page.contains("Ti-Si 内耗"));
+
+    let journal_free = http_request(port, "GET", "/journal", None, None, "Mozilla/5.0").text();
+    assert!(journal_free.contains("第 1 周微实验预览"));
+    assert!(!journal_free.contains("action=\"/journal/checkin\""));
+    assert!(!journal_free.contains("action=\"/journal/note\""));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ed25519_offline_license_platform_parity_and_expiry() {
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = make_temp_dir("comm-license");
+    let (signing_hex, pubkey_hex) = generate_keypair().expect("generate ed25519 keypair");
+    let cfg = CommercialConfig {
+        default_tier: PlanTier::Free,
+        preview_switch_enabled: false,
+        license_pubkey_hex: Some(pubkey_hex),
+        license_signing_key_hex: Some(signing_hex.clone()),
+        ..CommercialConfig::default()
+    };
+    let port = start_ephemeral_test_server_with_config(dir.clone(), cfg).expect("start server");
+
+    // 1. Platform parity on /pro: iOS must NOT show external checkout or license form
+    let ios_pro = http_request(
+        port,
+        "GET",
+        "/pro",
+        None,
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (iOS)",
+    );
+    assert_eq!(ios_pro.status, 200);
+    let ios_html = ios_pro.text();
+    assert!(ios_html.contains("mbti-billing://purchase?plan=pro_annual"));
+    assert!(ios_html.contains("mbti-billing://purchase?plan=pro_lifetime"));
+    assert!(ios_html.contains("mbti-billing://restore"));
+    assert!(!ios_html.contains("action=\"/pro/activate\""));
+
+    let android_pro = http_request(
+        port,
+        "GET",
+        "/pro",
+        None,
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    );
+    assert_eq!(android_pro.status, 200);
+    let android_html = android_pro.text();
+    assert!(android_html.contains("mbti-billing://purchase?plan=pro_annual"));
+    assert!(android_html.contains("offline-license-box"));
+
+    // iOS cannot activate via /pro/activate endpoint
+    let now = unix_now();
+    let valid_lifetime = issue_license(
+        &signing_hex,
+        &LicensePayload {
+            plan_code: "pro_lifetime".to_string(),
+            product_id: PRODUCT_ID_PRO_LIFETIME.to_string(),
+            order_id: "ORD-LIFE-1001".to_string(),
+            issued_at: now - 10,
+            expires_at: None,
+            holder: "Tester".to_string(),
+        },
+    )
+    .expect("issue lifetime license");
+    let ios_bypass = http_request(
+        port,
+        "POST",
+        "/pro/activate",
+        Some(&format!("license_key={valid_lifetime}")),
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (iOS)",
+    );
+    assert_eq!(ios_bypass.status, 403);
+
+    // 2. Tampered & expired license keys are rejected
+    let tampered = format!("{valid_lifetime}A");
+    let bad_resp = http_request(
+        port,
+        "POST",
+        "/pro/activate",
+        Some(&format!("license_key={tampered}")),
+        None,
+        "Mozilla/5.0 Desktop",
+    );
+    assert_eq!(bad_resp.status, 303);
+    assert_eq!(
+        bad_resp.headers.get("location").map(String::as_str),
+        Some("/pro?error=invalid_key")
+    );
+
+    let expired_token = issue_license(
+        &signing_hex,
+        &LicensePayload {
+            plan_code: "pro_annual".to_string(),
+            product_id: PRODUCT_ID_PRO_ANNUAL.to_string(),
+            order_id: "ORD-EXP-001".to_string(),
+            issued_at: now - 400 * 86_400,
+            expires_at: Some(now - 60),
+            holder: "".to_string(),
+        },
+    )
+    .expect("issue expired license");
+    let exp_resp = http_request(
+        port,
+        "POST",
+        "/pro/activate",
+        Some(&format!("license_key={expired_token}")),
+        None,
+        "Mozilla/5.0 Desktop",
+    );
+    assert_eq!(exp_resp.status, 303);
+    assert_eq!(
+        exp_resp.headers.get("location").map(String::as_str),
+        Some("/pro?error=expired_key")
+    );
+
+    // 3. Valid lifetime license unlocks full Pro suite
+    let ok_resp = http_request(
+        port,
+        "POST",
+        "/pro/activate",
+        Some(&format!("license_key={valid_lifetime}&next=/pro")),
+        None,
+        "Mozilla/5.0 Desktop",
+    );
+    assert_eq!(ok_resp.status, 303);
+    assert_eq!(
+        ok_resp.headers.get("location").map(String::as_str),
+        Some("/pro?notice=activated")
+    );
+
+    let ent_json = http_request(port, "GET", "/api/entitlement", None, None, "Mozilla/5.0").text();
+    assert!(ent_json.contains("\"tier\": \"pro\""));
+    assert!(ent_json.contains("\"provider\": \"license-key\""));
+    assert!(ent_json.contains("\"plan_code\": \"pro_lifetime\""));
+    assert!(ent_json.contains("ORD-••••1001"));
+
+    // 80-question test, multi-profile, and journal unlock immediately
+    let test80 = http_request(port, "GET", "/test?questions=80", None, None, "Mozilla/5.0");
+    assert_eq!(test80.status, 200);
+    assert!(test80.text().contains("data-count=\"80\"") && test80.text().contains("Q80"));
+
+    let acc2 = http_request(
+        port,
+        "POST",
+        "/accounts/create",
+        Some("display_name=ProSecond"),
+        None,
+        "Mozilla/5.0",
+    );
+    assert_eq!(acc2.status, 303);
+    assert_eq!(acc2.headers.get("location").map(String::as_str), Some("/"));
+
+    // 4. Unrelated store sync (App Store empty) MUST NOT wipe license-key entitlement
+    let repo = SqliteAccountRepository::new(dir.join("mbti-profiles.sqlite3"));
+    let provider = LocalEntitlementProvider::with_config(repo.clone(), CommercialConfig::default());
+    provider
+        .sync_store_entitlement("appstore", None, "empty appstore")
+        .expect("sync store");
+    assert_eq!(provider.snapshot_at(now).tier, PlanTier::Pro);
+
+    // 5. Subscription expiry auto-downgrade check
+    let exp_ts = now + 3_600;
+    provider
+        .activate_grant(&PurchaseGrant {
+            provider: "appstore".to_string(),
+            plan_code: "pro_annual".to_string(),
+            product_id: PRODUCT_ID_PRO_ANNUAL.to_string(),
+            receipt_ref: "tx-expiring-1".to_string(),
+            purchased_at: now,
+            expires_at: Some(exp_ts),
+            auto_renew: true,
+            event_id: None,
+            note: "annual sub".to_string(),
+        })
+        .expect("activate annual");
+    assert_eq!(provider.snapshot_at(now + 100).tier, PlanTier::Pro);
+    let expired_snap = provider.snapshot_at(exp_ts + 1);
+    assert_eq!(expired_snap.tier, PlanTier::Free);
+    assert_eq!(expired_snap.status, EntitlementStatus::Expired);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn billing_webhook_hmac_idempotency_and_refund_revocation() {
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = make_temp_dir("comm-webhook");
+    let (signing_hex, pubkey_hex) = generate_keypair().expect("generate ed25519 keypair");
+    let secret = "whsec_test_secret_2026";
+    let cfg = CommercialConfig {
+        default_tier: PlanTier::Free,
+        preview_switch_enabled: false,
+        webhook_secret: Some(secret.to_string()),
+        license_pubkey_hex: Some(pubkey_hex),
+        license_signing_key_hex: Some(signing_hex),
+        ..CommercialConfig::default()
+    };
+    let port = start_ephemeral_test_server_with_config(dir.clone(), cfg).expect("start server");
+
+    let now = unix_now();
+    let purchase_payload = serde_json::json!({
+        "event_id": "evt_pay_001",
+        "event_type": "purchase.succeeded",
+        "provider": "web-webhook",
+        "plan_code": "pro_annual",
+        "receipt_ref": "ord_web_99001",
+        "purchased_at": now,
+        "expires_at": now + 365 * 86400,
+        "auto_renew": true,
+        "holder": "Web Buyer"
+    })
+    .to_string();
+
+    // Missing or invalid signature -> 401
+    let no_sig = http_request(
+        port,
+        "POST",
+        "/api/billing/webhook",
+        Some(&purchase_payload),
+        Some("application/json"),
+        "WebhookClient/1.0",
+    );
+    assert_eq!(no_sig.status, 401);
+
+    let bad_sig = http_request_with_headers(
+        port,
+        "POST",
+        "/api/billing/webhook",
+        Some(&purchase_payload),
+        Some("application/json"),
+        "WebhookClient/1.0",
+        &[("X-MBTI-Signature", &format!("t={now},v1=deadbeef"))],
+    );
+    assert_eq!(bad_sig.status, 401);
+
+    // Valid HMAC signature activates Pro and issues a license key
+    let sig = sign_webhook_header(secret, now, purchase_payload.as_bytes());
+    let ok_resp = http_request_with_headers(
+        port,
+        "POST",
+        "/api/billing/webhook",
+        Some(&purchase_payload),
+        Some("application/json"),
+        "WebhookClient/1.0",
+        &[("X-MBTI-Signature", &sig)],
+    );
+    assert_eq!(ok_resp.status, 200);
+    let ok_text = ok_resp.text();
+    assert!(ok_text.contains("\"action\":\"activated\""));
+    assert!(ok_text.contains("MBTI-PRO-"));
+
+    // Duplicate event_id is idempotent
+    let dup_resp = http_request_with_headers(
+        port,
+        "POST",
+        "/api/billing/webhook",
+        Some(&purchase_payload),
+        Some("application/json"),
+        "WebhookClient/1.0",
+        &[("X-MBTI-Signature", &sig)],
+    );
+    assert_eq!(dup_resp.status, 200);
+    assert!(dup_resp.text().contains("\"duplicate\":true"));
+
+    // Refund revokes Pro immediately
+    let refund_payload = serde_json::json!({
+        "event_id": "evt_refund_001",
+        "event_type": "purchase.refunded",
+        "provider": "web-webhook",
+        "receipt_ref": "ord_web_99001",
+        "reason": "customer requested refund"
+    })
+    .to_string();
+    let refund_sig = sign_webhook_header(secret, now, refund_payload.as_bytes());
+    let refund_resp = http_request_with_headers(
+        port,
+        "POST",
+        "/api/billing/webhook",
+        Some(&refund_payload),
+        Some("application/json"),
+        "WebhookClient/1.0",
+        &[("X-MBTI-Signature", &refund_sig)],
+    );
+    assert_eq!(refund_resp.status, 200);
+    assert!(refund_resp.text().contains("\"action\":\"revoked\""));
+
+    let ent_after = http_request(port, "GET", "/api/entitlement", None, None, "Mozilla/5.0").text();
+    assert!(ent_after.contains("\"tier\": \"free\""));
+    assert!(ent_after.contains("\"status\": \"revoked\""));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrent_http_requests_do_not_deadlock() {
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = make_temp_dir("comm-concurrent");
+    let port = start_ephemeral_test_server_with_config(dir.clone(), CommercialConfig::default())
+        .expect("start concurrent server");
+
+    let handles: Vec<_> = [
+        "/",
+        "/careers",
+        "/pro",
+        "/terms",
+        "/api/entitlement",
+        "/types",
+        "/assets/app.css",
+        "/health",
+    ]
+    .into_iter()
+    .map(|route| {
+        std::thread::spawn(move || {
+            let resp = http_request(port, "GET", route, None, None, "Mozilla/5.0");
+            assert_eq!(resp.status, 200, "concurrent GET {route} failed");
+        })
+    })
+    .collect();
+    for h in handles {
+        h.join().expect("thread finished cleanly");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ============================================================================

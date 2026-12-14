@@ -2228,16 +2228,39 @@ html.native-app.app-navigating main {
   padding: 18px; border: 1px solid var(--soft-line); border-radius: 16px; background: #fffdfa;
 }
 .card-preview-box img { width: 100%; border-radius: 12px; border: 1px solid var(--soft-line); }
+.pro-status-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px;
+}
+.pro-stat {
+  padding: 12px 14px; border: 1px solid var(--soft-line); border-radius: 12px; background: #fffdfa;
+}
+.pro-stat small { display: block; font-size: 11px; color: var(--muted); font-weight: 800; }
+.pro-stat b { display: block; margin-top: 4px; font-size: 14px; color: var(--ink); word-break: break-word; }
+.faq-list { display: grid; gap: 10px; margin-top: 12px; }
+.faq-item {
+  border: 1px solid var(--soft-line); border-radius: 12px; background: #fffdfa; padding: 12px 16px;
+}
+.faq-item summary {
+  cursor: pointer; font-weight: 850; color: var(--ink); font-size: 14px; list-style: none;
+}
+.faq-item p { margin: 8px 0 0; font-size: 13px; color: var(--muted); line-height: 1.65; }
+.disclosure-box {
+  margin-top: 18px; padding: 16px 20px; border-radius: 14px;
+  border: 1px solid var(--soft-line); background: #f8f7f2; font-size: 13px; color: var(--muted); line-height: 1.7;
+}
+.tier-pill.tier-rules { background: #fdf3dc; color: #7a5812; }
+.tier-pill.tier-tension { background: #fbeae5; color: #9c3d24; }
+.tier-pill.tier-translate { background: #efe9f8; color: #5e3f8f; }
 
 @media (max-width: 900px) {
   .tool-shortcuts, .ranked-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .famous-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .famous-grid, .pro-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .compare-row, .plan-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 680px) {
   .tool-shortcuts, .facet-grid, .cog-grid, .loop-grip-grid, .trait-grid,
   .career-grid, .comm-split, .mis-row, .plan-grid, .form-row,
-  .famous-grid, .ranked-items, .card-preview-box {
+  .famous-grid, .ranked-items, .card-preview-box, .pro-status-grid {
     grid-template-columns: 1fr;
   }
 }

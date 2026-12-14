@@ -2,6 +2,7 @@ package com.liuchong.mbti
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -30,7 +31,23 @@ class NavigationPolicyTest {
         assertEquals("/journal", NavigationPolicy.sanitizeRestorePath("/journal"))
         assertEquals("/pro", NavigationPolicy.sanitizeRestorePath("/pro"))
         assertEquals("/privacy", NavigationPolicy.sanitizeRestorePath("/privacy"))
+        assertEquals("/terms", NavigationPolicy.sanitizeRestorePath("/terms"))
         assertEquals("/", NavigationPolicy.sanitizeRestorePath("//host/path"))
         assertEquals("/", NavigationPolicy.sanitizeRestorePath("/unknown/legacy-page"))
+    }
+
+    @Test fun parsesOnlyValidBillingActions() {
+        assertEquals(
+            BillingAction.Purchase("pro_annual"),
+            NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=pro_annual")
+        )
+        assertEquals(
+            BillingAction.Purchase("pro_lifetime"),
+            NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=pro_lifetime")
+        )
+        assertEquals(BillingAction.Restore, NavigationPolicy.parseBillingAction("mbti-billing://restore"))
+        assertEquals(BillingAction.Manage, NavigationPolicy.parseBillingAction("mbti-billing://manage"))
+        assertNull(NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=free"))
+        assertNull(NavigationPolicy.parseBillingAction("https://evil.example/purchase"))
     }
 }

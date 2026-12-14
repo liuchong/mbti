@@ -1,0 +1,77 @@
+{
+  "identifier" : "A6A1B2C3-1111-4000-8000-000000000001",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "198.00",
+      "familyShareable" : false,
+      "internalID" : "MBTI_LIFETIME_001",
+      "localizations" : [
+        {
+          "description" : "一次性买断永久解锁 MBTI Pro 全部深度功能与报告导出",
+          "displayName" : "MBTI Pro 终身买断版",
+          "locale" : "zh_Hans"
+        },
+        {
+          "description" : "Lifetime unlock for all MBTI Pro depth assessments and exports",
+          "displayName" : "MBTI Pro Lifetime",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.liuchong.mbti.pro.lifetime",
+      "referenceName" : "MBTI Pro Lifetime",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_locale" : "zh_Hans",
+    "_storefront" : "CHN"
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "MBTI_PRO_GROUP",
+      "localizations" : [
+
+      ],
+      "name" : "MBTI Pro",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "98.00",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "MBTI_ANNUAL_001",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "每年自动续期，畅享完整 20 子维度、八维分析、96 专栏与导出",
+              "displayName" : "MBTI Pro 年度会员",
+              "locale" : "zh_Hans"
+            },
+            {
+              "description" : "Annual subscription unlocking all MBTI Pro insights and exports",
+              "displayName" : "MBTI Pro Annual",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "com.liuchong.mbti.pro.annual",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "MBTI Pro Annual",
+          "subscriptionGroupID" : "MBTI_PRO_GROUP",
+          "type" : "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

@@ -1,5 +1,11 @@
 import Foundation
 
+enum BillingAction: Equatable {
+    case purchase(planCode: String)
+    case restore
+    case manage
+}
+
 enum NavigationPolicy {
     static func isLocalAppUrl(_ url: String, port: Int) -> Bool {
         guard let uri = URLComponents(string: url) else { return false }
@@ -30,7 +36,7 @@ enum NavigationPolicy {
         }
         let allowed = [
             "/", "/test", "/history", "/accounts", "/types", "/compatibility", "/services", "/theory",
-            "/careers", "/compare", "/circle", "/team", "/journal", "/pro", "/privacy",
+            "/careers", "/compare", "/circle", "/team", "/journal", "/pro", "/privacy", "/terms",
         ].contains(route)
             || route.hasPrefix("/report/")
             || route.hasPrefix("/type/")
@@ -39,5 +45,28 @@ enum NavigationPolicy {
             || route.hasPrefix("/careers/")
             || route.hasPrefix("/compare/")
         return allowed ? path : "/"
+    }
+
+    static func parseBillingAction(_ urlString: String) -> BillingAction? {
+        guard let components = URLComponents(string: urlString),
+              components.scheme?.lowercased() == "mbti-billing"
+        else {
+            return nil
+        }
+        let action = (components.host ?? components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
+        switch action {
+        case "purchase":
+            let plan = components.queryItems?.first(where: { $0.name == "plan" })?.value ?? ""
+            if plan == "pro_annual" || plan == "pro_lifetime" {
+                return .purchase(planCode: plan)
+            }
+            return nil
+        case "restore":
+            return .restore
+        case "manage":
+            return .manage
+        default:
+            return nil
+        }
     }
 }

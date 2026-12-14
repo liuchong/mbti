@@ -1,1 +1,2 @@
 -keep class com.liuchong.mbti.RustBridge { *; }
+-keep class com.android.billingclient.** { *; }
