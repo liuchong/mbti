@@ -79,7 +79,7 @@ fn shell_end() -> &'static str {
     <a href="/privacy">隐私与边界</a>
     <a href="/terms">服务条款</a>
   </nav>
-</footer></body></html>"#
+</footer><script>(()=>{document.querySelectorAll('textarea[name="proof_note"]').forEach(ta=>{const min=Number(ta.getAttribute('minlength')||8);const hint=document.createElement('small');hint.className='proof-counter';const sync=()=>{const len=ta.value.trim().length;if(len>=min){hint.textContent=`✓ 已输入 ${len} 字（已满足至少 ${min} 字）`;hint.classList.add('ok');}else{hint.textContent=`已输入 ${len} 字，还差 ${min-len} 字（至少 ${min} 字）`;hint.classList.remove('ok');}};ta.after(hint);ta.addEventListener('input',sync);sync();});})();</script></body></html>"#
 }
 
 fn encode_query_component(input: &str) -> String {
@@ -187,7 +187,7 @@ pub fn render_home_page(
   <div class="member-identity">
     <a class="member-avatar-link" href="/report/{report_id}"><img src="{avatar}" alt="{kind} {avatar_name}"></a>
     <div>
-      <p class="eyebrow">当前档案：{account} · 本地 SQLite 离线持久化</p>
+      <p class="eyebrow">当前档案：{account} · 仅保存在你的设备本地</p>
       <h1>{type_stab} · {name}</h1>
       <p>{tagline}</p>
       <div class="member-actions">
@@ -207,14 +207,14 @@ pub fn render_home_page(
     </aside>
   </div>
   <div class="tool-shortcuts">
-    <a href="/careers?kind={kind}"><small>CAREERS · 84+</small><b>细分职业探索库</b><span>含避坑岗位、简历 STAR 面试与个人适配解读</span></a>
-    <a href="/circle"><small>CIRCLE</small><b>亲友/同事关系簿</b><span>已保存 {circle_count} 位联系人 · 一键查看双向沟通</span></a>
-    <a href="/team"><small>TEAM · 2-8人</small><b>团队动力学分析</b><span>已存 {team_count} 个工作区 · 定位认知盲区与分工</span></a>
-    <a href="/compare"><small>COMPARE</small><b>双型对比与辨析</b><span>12 组高频易混类型情景对照自检</span></a>
+    <a href="/careers?kind={kind}"><small>职业库 · 84+</small><b>细分职业探索库</b><span>含避坑岗位、简历 STAR 面试与个人适配解读</span></a>
+    <a href="/circle"><small>关系簿</small><b>亲友/同事关系簿</b><span>已保存 {circle_count} 位联系人 · 一键查看双向沟通</span></a>
+    <a href="/team"><small>团队 · 2–8 人</small><b>团队动力学分析</b><span>已存 {team_count} 个工作区 · 定位认知盲区与分工</span></a>
+    <a href="/compare"><small>双型辨析</small><b>双型对比与辨析</b><span>12 组高频易混类型情景对照自检</span></a>
   </div>
   <div class="member-upgrade">
     <div class="section-head">
-      <p class="eyebrow">PROGRESSIVE ASSESSMENT</p>
+      <p class="eyebrow">四层递进测评</p>
       <h2>{upgrade_heading}</h2>
       <p>升级更长题量会自动复用当前档案已答题目，只需补充新增维度与校准题。</p>
     </div>
@@ -288,9 +288,9 @@ pub fn render_home_page(
     } else {
         html.push_str(r#"<section class="hero compact-hero">
   <div class="hero-copy">
-    <p class="eyebrow">INDUSTRIAL-GRADE PERSONALITY & DEVELOPMENT PLATFORM</p>
+    <p class="eyebrow">全栈深度人格探索与个人发展工具</p>
     <h1>更深地认识自己，更从容地职业决策与相处。</h1>
-    <p>四层递进 200 题 + 无限持续题库、20 项 Step-II 风格行为子维度、荣格八维与阴影/Loop/Grip 动力学、84 个细分职业探索库、96 个逐型定制深度专栏与 256 组全深度关系交流指南——数据 100% 本地离线 SQLite 自主保存。</p>
+    <p>四层递进 200 题 + 无限持续题库、20 项 Step-II 风格行为子维度、荣格八维与阴影/Loop/Grip 动力学、84 个细分职业探索库、96 个逐型定制深度专栏与 256 组全深度关系交流指南——全部记录仅保存在你的设备本地。</p>
     <div class="hero-actions">
       <a class="primary" href="/test?questions=40">立即免费开始 40 题测评</a>
       <a href="/types">浏览 16 型百科</a>
@@ -299,7 +299,7 @@ pub fn render_home_page(
     </div>
   </div>
   <aside class="hero-panel methodology-panel">
-    <span>FULL-STACK PRECISION</span>
+    <span>全维解析</span>
     <strong>16 × 16</strong>
     <p>不仅给你四个字母，更拆解你的 20 项子维度反偏好亮点、八维认知栈、避坑岗位、双向沟通剧本与团队盲区。</p>
     <div class="chip-grid">
@@ -312,12 +312,14 @@ pub fn render_home_page(
 </section>"#);
     }
 
-    html.push_str(r#"<section id="length" class="focused-picker">
+    html.push_str(
+        r#"<section id="length" class="focused-picker">
   <div class="compact-head">
-    <p class="eyebrow">ASSESSMENT DEPTH</p>
+    <p class="eyebrow">测评深度</p>
     <h2>选择适合当下的测评深度</h2>
-    <p>全端统一 SQLite 自动保存草稿与历次记录，从 40 题起随时可无损复用答案升级至 80 / 120 / 200 题。</p>
-  </div>"#);
+    <p>自动保存答题进度与历次记录，从 40 题起随时可无损复用答案升级至 80 / 120 / 200 题。</p>
+  </div>"#,
+    );
     html.push_str(&render_length_options(80, is_pro));
     html.push_str(r#"<div class="stage-explainer">
     <article><span>01</span><div><b>40 题 · 核心探索</b><p>四维各 10 题，覆盖全部 20 项子维度，快速锚定自然偏好基线。</p></div></article>
@@ -327,10 +329,10 @@ pub fn render_home_page(
   </div>
 </section>
 <section class="tool-shortcuts">
-  <a href="/careers"><small>84+ OCCUPATIONS</small><b>细分职业探索库</b><span>10 大行业检索、双通道晋升、避坑预警与面试战略</span></a>
-  <a href="/compare"><small>12 PRESETS</small><b>双型对比与易混辨析</b><span>INTP vs INTJ、INFP vs INFJ 等 5 题情景自检</span></a>
-  <a href="/circle"><small>SQLITE CIRCLE</small><b>亲友/同事关系簿</b><span>保存身边人 MBTI，速查协调度与一句话沟通重点</span></a>
-  <a href="/team"><small>2–8 MEMBERS</small><b>团队动力学分析仪</b><span>四维/阵营/八维盲区热力评估与分工会议指南</span></a>
+  <a href="/careers"><small>84+ 精选岗位</small><b>细分职业探索库</b><span>10 大行业检索、双通道晋升、避坑预警与面试战略</span></a>
+  <a href="/compare"><small>12 组易混对照</small><b>双型对比与易混辨析</b><span>INTP vs INTJ、INFP vs INFJ 等 5 题情景自检</span></a>
+  <a href="/circle"><small>亲友关系簿</small><b>亲友/同事关系簿</b><span>保存身边人 MBTI，速查协调度与一句话沟通重点</span></a>
+  <a href="/team"><small>2–8 人团队</small><b>团队动力学分析仪</b><span>四维/阵营/八维盲区热力评估与分工会议指南</span></a>
 </section>
 </main>"#);
     html.push_str(shell_end());
@@ -381,7 +383,7 @@ fn render_test_session(
 <header class="assessment-header">
   <a class="assessment-exit" href="/">← <span>返回首页</span></a>
   <div class="assessment-heading"><span id="stage-kicker">{}</span><b id="stage-name">{}</b></div>
-  <div class="assessment-counter"><b id="current-num">1</b> / {}</div>
+  <button id="web-counter-btn" class="web-counter-btn" type="button" aria-label="打开题号速览"><b id="current-num">1</b> / {} ▾</button>
 </header>
 <div class="assessment-progress"><span id="progress-bar"></span></div>
 <div class="assessment-memory-note" id="memory-note" hidden></div>
@@ -429,12 +431,21 @@ fn render_test_session(
         ));
     }
 
-    html.push_str(&r#"<footer class="assessment-actions">
+    html.push_str(&r#"<div class="web-scale-feedback"><span id="web-selected-label">请选择最贴合自然状态的程度</span><label class="web-auto-toggle"><input id="web-auto-next" type="checkbox" checked> 选中后自动下一题</label></div>
+<footer class="assessment-actions">
   <button id="prev-btn" class="secondary-action" type="button">上一题</button>
-  <p id="status-note">草稿自动存入本机 SQLite，随时可续答</p>
+  <p id="status-note">答题进度自动保存在本地，随时可续答</p>
   <button id="next-btn" class="primary" type="button">下一题</button>
   <button id="submit-assessment" class="primary" type="submit" hidden>生成深度报告</button>
-</footer></form></section></main>
+</footer>
+<p class="web-shortcuts-tip">快捷键：数字 1–7 快速选择 · ← / → 切换题目 · Enter 下一题或交卷</p>
+</form></section></main>
+<div id="web-qmap-sheet" class="web-qmap-sheet" hidden>
+  <div class="web-qmap-card">
+    <div class="web-qmap-head"><b>题号速览（点击直达任意题）</b><div style="display:flex;gap:8px"><button id="web-qmap-missing" class="secondary-action" type="button">跳至首道未答</button><button id="web-qmap-close" class="secondary-action" type="button">关闭 (Esc)</button></div></div>
+    <div id="web-qmap-grid" class="web-qmap-grid"></div>
+  </div>
+</div>
 <script>
 (() => {
   const form = document.getElementById('web-test-form');
@@ -448,12 +459,26 @@ fn render_test_session(
   const stageKicker = document.getElementById('stage-kicker');
   const statusNote = document.getElementById('status-note');
   const memNote = document.getElementById('memory-note');
+  const selectedLabel = document.getElementById('web-selected-label');
+  const autoNextCheckbox = document.getElementById('web-auto-next');
+  const counterBtn = document.getElementById('web-counter-btn');
+  const qmapSheet = document.getElementById('web-qmap-sheet');
+  const qmapGrid = document.getElementById('web-qmap-grid');
+  const qmapClose = document.getElementById('web-qmap-close');
+  const qmapMissing = document.getElementById('web-qmap-missing');
   const continuous = __CONTINUOUS__;
   const profile = __PROFILE__;
   const serverDraft = __DRAFT__;
   const url = new URL(location.href);
   const fresh = url.searchParams.get('restart') === '1';
   if (fresh) { url.searchParams.delete('restart'); history.replaceState(null, '', url.pathname + url.search); }
+  const savedAuto = localStorage.getItem('mbti-auto-advance');
+  if (autoNextCheckbox) {
+    if (savedAuto !== null) autoNextCheckbox.checked = savedAuto !== '0';
+    autoNextCheckbox.addEventListener('change', () => {
+      localStorage.setItem('mbti-auto-advance', autoNextCheckbox.checked ? '1' : '0');
+    });
+  }
   const saved = fresh ? {} : serverDraft;
   const inherited = (fresh || continuous) ? {} : (profile.answers || {});
   const restored = {...inherited, ...(saved.answers || {})};
@@ -475,7 +500,7 @@ fn render_test_session(
     submit.textContent = '更新画像';
   }
   const collect = () => Object.fromEntries([...form.querySelectorAll('input:checked')].map(i => [i.name, i.value]));
-  const selected = () => Boolean(qs[cur].querySelector('input:checked'));
+  const selected = () => qs[cur].querySelector('input:checked');
   let timer = 0;
   const persist = () => {
     clearTimeout(timer);
@@ -485,6 +510,23 @@ fn render_test_session(
       Object.entries(collect()).forEach(([k, v]) => payload.set(k, v));
       fetch('/api/draft', {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: payload.toString(), keepalive: true}).catch(() => {});
     }, 120);
+  };
+  const syncMap = () => {
+    if (!qmapGrid) return;
+    if (!qmapGrid.children.length) {
+      qs.forEach((_, idx) => {
+        const dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'web-qmap-dot';
+        dot.textContent = String(idx + 1);
+        dot.addEventListener('click', () => { qmapSheet.hidden = true; show(idx, idx < cur ? -1 : 1); });
+        qmapGrid.appendChild(dot);
+      });
+    }
+    [...qmapGrid.children].forEach((dot, idx) => {
+      dot.classList.toggle('done', Boolean(qs[idx].querySelector('input:checked')));
+      dot.classList.toggle('current', idx === cur);
+    });
   };
   const show = (idx, dir = 0) => {
     cur = Math.max(0, Math.min(idx, qs.length - 1));
@@ -500,12 +542,18 @@ fn render_test_session(
     stageName.textContent = q.dataset.stageName;
     const sIdx = [...new Set(qs.map(item => item.dataset.stage))].indexOf(q.dataset.stage) + 1;
     stageKicker.textContent = continuous ? '持续题库' : `阶段 ${sIdx}`;
+    const chosen = selected();
+    const chosenLabel = chosen?.closest('label')?.getAttribute('aria-label');
+    if (selectedLabel) {
+      selectedLabel.textContent = chosenLabel ? `已选：${chosenLabel}` : '请选择最贴合自然状态的程度';
+    }
     prev.disabled = cur === 0;
     next.hidden = cur === qs.length - 1;
     submit.hidden = cur !== qs.length - 1;
-    next.disabled = !selected();
-    submit.disabled = !selected();
-    statusNote.textContent = selected() ? `已答 ${done}/${qs.length} 题 · 草稿已同步 SQLite` : '请选择最贴合自然状态的选项';
+    next.disabled = !chosen;
+    submit.disabled = !chosen;
+    statusNote.textContent = chosen ? `已答 ${done}/${qs.length} 题 · 进度已自动保存` : '请选择最贴合自然状态的选项';
+    syncMap();
     persist();
   };
   form.addEventListener('change', e => {
@@ -516,7 +564,38 @@ fn render_test_session(
     answeredSet.add(idx);
     const snap = cur;
     show(cur);
-    if (!was && snap < qs.length - 1) setTimeout(() => { if (cur === snap) show(snap + 1, 1); }, 180);
+    const autoOn = !autoNextCheckbox || autoNextCheckbox.checked;
+    if (autoOn && !was && snap < qs.length - 1) setTimeout(() => { if (cur === snap) show(snap + 1, 1); }, 260);
+  });
+  counterBtn?.addEventListener('click', () => { syncMap(); qmapSheet.hidden = false; });
+  qmapClose?.addEventListener('click', () => { qmapSheet.hidden = true; });
+  qmapSheet?.addEventListener('click', e => { if (e.target === qmapSheet) qmapSheet.hidden = true; });
+  qmapMissing?.addEventListener('click', () => {
+    const miss = qs.findIndex(q => !q.querySelector('input:checked'));
+    qmapSheet.hidden = true;
+    show(miss >= 0 ? miss : qs.length - 1, 1);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) && e.target.type !== 'radio') return;
+    if (e.key === 'Escape' && qmapSheet && !qmapSheet.hidden) { qmapSheet.hidden = true; return; }
+    if (qmapSheet && !qmapSheet.hidden) return;
+    if (e.key >= '1' && e.key <= '7') {
+      const radios = qs[cur].querySelectorAll('input[type="radio"]');
+      const targetRadio = radios[Number(e.key) - 1];
+      if (targetRadio) {
+        e.preventDefault();
+        targetRadio.checked = true;
+        targetRadio.dispatchEvent(new Event('change', {bubbles: true}));
+      }
+      return;
+    }
+    if (e.key === 'ArrowLeft' && cur > 0) { e.preventDefault(); show(cur - 1, -1); return; }
+    if (e.key === 'ArrowRight' && selected() && cur < qs.length - 1) { e.preventDefault(); show(cur + 1, 1); return; }
+    if (e.key === 'Enter' && selected()) {
+      e.preventDefault();
+      if (cur < qs.length - 1) show(cur + 1, 1);
+      else form.requestSubmit();
+    }
   });
   prev.addEventListener('click', () => show(cur - 1, -1));
   next.addEventListener('click', () => { if (selected()) show(cur + 1, 1); });
@@ -587,7 +666,7 @@ pub fn render_report_page(
     html.push_str(&format!(
         r#"<section id="overview" class="report-hero">
   <div>
-    <p class="eyebrow">{} · {} · 本地 SQLite 永久存档</p>
+    <p class="eyebrow">{} · {} · 本地永久存档</p>
     <h1>{} {}</h1>
     <p class="lead">{}</p>
     <p>{}</p>
@@ -1086,9 +1165,9 @@ pub fn render_history_page(
     html.push_str(&format!(
         r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">UNIFIED LOCAL SQLITE HISTORY</p>
+  <p class="eyebrow">测评记录与趋势</p>
   <h1>测评记录与演变趋势</h1>
-  <p>当前档案：<b>{}</b>（共 {} 次测评记录）。全端统一保存在本机 SQLite，可随时重开报告、导出文档或切换档案。</p>
+  <p>当前档案：<b>{}</b>（共 {} 次测评记录）。所有记录均仅保存在你的设备本地，可随时重开报告、导出文档或切换档案。</p>
   <div class="hero-actions" style="margin-top:14px">
     <a class="primary" href="/test?questions=40&restart=1">开始一次新的测评</a>
     <a href="/accounts">切换/管理本地档案与备份</a>
@@ -1116,7 +1195,7 @@ pub fn render_history_page(
   <div>
     <span>{} · {} 题</span>
     <h3>{} {}</h3>
-    <p>倾向清晰度 {}% · 报告编号 {} · 本地 SQLite 永久保存</p>
+    <p>倾向清晰度 {}% · 报告编号 {} · 本地永久保存</p>
     <b>打开深度报告 <i>→</i></b>
   </div>
 </a>"#,
@@ -1149,7 +1228,7 @@ pub fn render_accounts_page(
     let mut html = shell_start("MBTI | 多档案管理与 JSON 备份恢复", Some(entitlement));
     html.push_str(r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">OFFLINE-FIRST DATA SOVEREIGNTY</p>
+  <p class="eyebrow">离线优先与数据主权</p>
   <h1>本地多档案管理与数据备份</h1>
   <p>全部测评记录、草稿、亲友关系簿、团队工作区与成长观察日记均安全保存在本地设备中。单档案管理与全量 JSON 备份导出/恢复永久免费，Pro 专业版支持建立多个工作、生活或家人独立档案。</p>
 </section>"#);
@@ -1281,7 +1360,7 @@ pub fn render_types_page(entitlement: &EntitlementSnapshot) -> String {
     html.push_str(r#"<main class="content-page">
 <section class="editorial-hero">
   <div>
-    <p class="eyebrow">16 PERSONALITIES ENCYCLOPEDIA</p>
+    <p class="eyebrow">16 型人格深度百科</p>
     <h1>16 种理解世界与创造价值的方式</h1>
     <p>每种人格均含完整荣格八维与 5–8 阴影栈、Loop/Grip 脱困手册、84+ 细分职业适配与避坑、6 位名人风格解构、6 大逐型定制生活专栏与全 16 型分层关系榜。</p>
     <div class="hero-actions">
@@ -1461,7 +1540,7 @@ pub fn render_type_page(
         html.push_str(&format!(
             r#"<div class="action-panel">
   <div>
-    <p class="eyebrow">ACTIONABLE FOLLOW-UP</p>
+    <p class="eyebrow">行动落实建议</p>
     <h2>把 {kind} 的{}洞察落进日常微实验</h2>
     <p>前往成长打卡台直接勾选 30/90 天任务并记录高能/消耗观察日记。</p>
   </div>
@@ -1477,7 +1556,7 @@ pub fn render_type_page(
         html.push_str(&format!(
             r#"<section class="story-grid">
   <article class="story-card story-lead">
-    <p class="eyebrow">CORE ARCHETYPE</p>
+    <p class="eyebrow">核心人格画像</p>
     <h2>深度核心画像</h2>
     <p>{}</p>
     <blockquote>「{}」</blockquote>
@@ -1604,7 +1683,7 @@ pub fn render_type_page(
         }
         html.push_str("</div></section>");
 
-        html.push_str(r#"<section class="pair-strip"><div><p class="eyebrow">16-TYPE RELATIONSHIP MAP</p><h2>分层关系协调榜单</h2><p>点击任意类型查看双向交流剧本、误解翻译对照与五大场景相处法则。</p></div><div class="ranked-groups">"#);
+        html.push_str(r#"<section class="pair-strip"><div><p class="eyebrow">16 型分层关系</p><h2>分层关系协调榜单</h2><p>点击任意类型查看双向交流剧本、误解翻译对照与五大场景相处法则。</p></div><div class="ranked-groups">"#);
         for g in &ranked {
             html.push_str(&format!(
                 r#"<div class="ranked-group"><h3>{}</h3><p>{}</p><div class="ranked-items">"#,
@@ -1642,18 +1721,40 @@ pub fn render_careers_page(
         .and_then(|s| s.best.as_ref())
         .map(|b| b.kind.as_str());
     let mut html = shell_start("MBTI | 84+ 细分职业探索库与求职规划", Some(entitlement));
+    let active_cat = category.unwrap_or("all");
+    let kind_q = kind
+        .filter(|s| !s.trim().is_empty())
+        .map(|k| format!("&kind={}", encode_query_component(k)))
+        .unwrap_or_default();
+    let search_q = query
+        .filter(|s| !s.trim().is_empty())
+        .map(|q| format!("&q={}", encode_query_component(q)))
+        .unwrap_or_default();
     html.push_str(&format!(
         r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">CAREER EXPLORER · {} OCCUPATIONS</p>
+  <p class="eyebrow">细分职业探索 · 覆盖 {} 个真实岗位</p>
   <h1>细分职业探索库</h1>
   <p>覆盖 10 大行业、{} 个真实细分岗位。每个职业均拆解一周真实工作日常、核心认知适配、双通道晋升、消耗雷区与入门硬技能。</p>
 </section>
+<div class="cat-pills" aria-label="行业快捷筛选"><a class="{}" href="/careers?category=all{kind_q}{search_q}">全部行业</a>"#,
+        all_careers().len(),
+        all_careers().len(),
+        if active_cat == "all" || active_cat.is_empty() { "active" } else { "" }
+    ));
+    for cat in CAREER_CATEGORIES {
+        html.push_str(&format!(
+            r#"<a class="{}" href="/careers?category={}{kind_q}{search_q}">{}</a>"#,
+            if active_cat == cat.slug { "active" } else { "" },
+            cat.slug,
+            cat.label
+        ));
+    }
+    html.push_str(
+        r#"</div>
 <form class="filter-bar" method="get" action="/careers">
   <select name="category" aria-label="按行业筛选"><option value="all">全部 10 大行业</option>"#,
-        all_careers().len(),
-        all_careers().len()
-    ));
+    );
     for cat in CAREER_CATEGORIES {
         let sel = if category == Some(cat.slug) {
             " selected"
@@ -1692,8 +1793,13 @@ pub fn render_careers_page(
     }
 
     html.push_str(&format!(
-        r#"<p style="margin-bottom:14px;font-weight:800">共匹配到 {} 个细分职业</p><section class="career-grid">"#,
-        entries.len()
+        r#"<p style="margin-bottom:14px;font-weight:800">共匹配到 {} 个细分职业</p>{}<section class="career-grid">"#,
+        entries.len(),
+        if entries.is_empty() {
+            r#"<div class="notice-banner warn">当前筛选条件下暂无匹配岗位，可点击上方行业标签或右侧「重置」恢复全量列表。</div>"#
+        } else {
+            ""
+        }
     ));
     for entry in entries {
         html.push_str(&format!(
@@ -1823,7 +1929,7 @@ pub fn render_compatibility_landing(
     html.push_str(r#"<main class="content-page">
 <section class="pair-hero">
   <div>
-    <p class="eyebrow">256 INTERTYPE DYNAMICS</p>
+    <p class="eyebrow">256 组型间关系引擎</p>
     <h1>不同性格之间是协调还是碰撞？怎么交流配合？</h1>
     <p>基于荣格 16 类型间认知交互模型，为全部 256 组双向组合给出明确 5 档协调度定级、A→B 与 B→A 双向交流手册、高频误解翻译对照、职场分工配合、五大场景相处法则与冲突修复剧本。</p>
     <div class="hero-actions">
@@ -1889,6 +1995,13 @@ pub fn render_compatibility_page(
         &format!("{left} × {right} | 关系协调度、双向交流与相处指南"),
         Some(entitlement),
     );
+    let swap_link = if left != right {
+        format!(
+            r#"<a href="/compatibility/{right}/{left}" style="font-size:12px;color:var(--teal-dark);font-weight:900">⇄ 互换视角（{right} × {left}）</a> · "#
+        )
+    } else {
+        String::new()
+    };
     html.push_str(&format!(
         r#"<main class="pair-report">
 <section class="pair-report-hero">
@@ -1901,7 +2014,7 @@ pub fn render_compatibility_page(
     <h1>{left} <i>×</i> {right}</h1>
     <strong>{}</strong>
     <span>{} · 对称综合协调度</span>
-    <div style="margin-top:12px"><a href="/compatibility/{right}/{left}" style="font-size:12px;color:var(--teal-dark);font-weight:900">⇄ 切换为 {right} → {left} 主视角</a> · <a href="/compare/{left}/{right}" style="font-size:12px;color:var(--teal-dark);font-weight:900">并排对比差异</a></div>
+    <div style="margin-top:12px">{swap_link}<a href="/compare/{left}/{right}" style="font-size:12px;color:var(--teal-dark);font-weight:900">并排对比差异</a></div>
   </div>
   <a class="pair-character {}" href="/type/{right}">
     <img src="{}" alt="{right}" style="width:170px;height:170px;border-radius:50%;object-fit:cover;border:5px solid rgba(255,255,255,.85)">
@@ -1910,7 +2023,7 @@ pub fn render_compatibility_page(
 </section>
 
 <section class="pair-summary">
-  <p class="eyebrow">COGNITIVE INTERTYPE VERDICT</p>
+  <p class="eyebrow">型间认知定级</p>
   <h2>{}</h2>
   <p>{}</p>
   <p class="quote-note">{}</p>
@@ -2048,7 +2161,7 @@ pub fn render_compatibility_page(
         ));
 
         // 5 Scenarios
-        html.push_str(r#"<section class="scenario-section"><header><p class="eyebrow">FIVE LIFE SCENARIOS</p><h2>五大真实场景专属相处法则</h2></header><div class="form-grid" style="margin-top:16px">"#);
+        html.push_str(r#"<section class="scenario-section"><header><p class="eyebrow">五大真实场景</p><h2>五大真实场景专属相处法则</h2></header><div class="form-grid" style="margin-top:16px">"#);
         for sc in &pair.scenarios {
             html.push_str(&format!(
                 r#"<article class="card">
@@ -2075,7 +2188,7 @@ pub fn render_compatibility_page(
         html.push_str(&format!(
             r#"<section class="repair-card">
   <div>
-    <p class="eyebrow">CONFLICT REPAIR PROTOCOL</p>
+    <p class="eyebrow">冲突修复剧本</p>
     <h2>四步专属冲突降级与修复脚本</h2>
     <ul>{}</ul>
     <h3 style="margin-top:16px">三大典型导火索预警</h3>
@@ -2125,7 +2238,7 @@ pub fn render_compare_page(
     );
     html.push_str(r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">SIDE-BY-SIDE DISAMBIGUATION</p>
+  <p class="eyebrow">双型并排辨析</p>
   <h1>双型并排对比器 & 12 组易混辨析</h1>
   <p>当你介于两个相近类型之间拿不准，或者想一眼看透两位伙伴的本质差别，从主导认知功能、决策链、高压反应与 5 道情景自检题快速辨别。</p>
 </section>
@@ -2173,26 +2286,30 @@ pub fn render_compare_page(
             escape_html(&row.right_text)
         ));
     }
-    html.push_str(
+    html.push_str(&format!(
         r#"</div></section>
 <section class="card" style="margin-top:18px">
   <h2>5 道可观察情景快速自检辨别</h2>
-  <div class="form-grid" style="margin-top:12px">"#,
-    );
-    for check in &cmp.self_checks {
+  <div id="web-check-summary" class="compare-check-banner">点击下方每道情境更贴近你的一项，实时统计当前更偏向 {l} 还是 {r}。</div>
+  <div class="form-grid" style="margin-top:12px">"#
+    ));
+    for (idx, check) in cmp.self_checks.iter().enumerate() {
         html.push_str(&format!(
-            r#"<div class="trait-box"><h3>{}</h3><p>{}</p><p>{}</p></div>"#,
+            r#"<div class="compare-check-card"><h3>{}</h3><div class="compare-check-options"><button type="button" class="compare-check-choice" data-check-q="{idx}" data-side="left">{}</button><button type="button" class="compare-check-choice" data-check-q="{idx}" data-side="right">{}</button></div></div>"#,
             escape_html(check.scene),
             escape_html(&check.left_signal),
             escape_html(&check.right_signal)
         ));
     }
-    html.push_str(
-        r#"</div></section>
+    html.push_str(&format!(
+        r#"</div>
+  <div class="hero-actions" style="margin-top:14px"><a href="/type/{l}">浏览 {l} 深度百科</a><a href="/type/{r}">浏览 {r} 深度百科</a></div>
+</section>
+<script>(()=>{{const picks=new Map();const summary=document.getElementById('web-check-summary');const btns=[...document.querySelectorAll('.compare-check-choice[data-check-q]')];const render=()=>{{let lc=0,rc=0;picks.forEach(v=>{{if(v==='left')lc++;else rc++;}});const n=picks.size;if(!n)return;const verdict=lc===rc?'两型倾向相近，建议对比双方压力反应与八维功能':(lc>rc?'当前更偏向 {l}':'当前更偏向 {r}');summary.textContent=`已完成 ${{n}}/5 题情景自检（{l} ${{lc}} 票 vs {r} ${{rc}} 票）· ${{verdict}}`;}};btns.forEach(btn=>btn.addEventListener('click',()=>{{const q=btn.dataset.checkQ;const side=btn.dataset.side;picks.set(q,side);btns.filter(b=>b.dataset.checkQ===q).forEach(b=>{{b.classList.toggle('picked-left',b===btn&&side==='left');b.classList.toggle('picked-right',b===btn&&side==='right');}});render();}}));}})();</script>
 <section class="card" style="margin-top:18px">
   <h2>12 组高频易混类型快捷辨析</h2>
-  <div class="featured-pairs" style="margin-top:14px">"#,
-    );
+  <div class="featured-pairs" style="margin-top:14px">"#
+    ));
     for preset in CONFUSING_PRESETS {
         html.push_str(&format!(
             r#"<a href="/compare/{}/{}"><b>{}</b><span>{}</span><i>进入对比 →</i></a>"#,
@@ -2225,7 +2342,7 @@ pub fn render_circle_page(
     html.push_str(&format!(
         r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">RELATIONSHIP CIRCLE · SQLITE</p>
+  <p class="eyebrow">亲友与同事关系簿</p>
   <h1>亲友 / 同事关系簿</h1>
   <p>记录伴侣、挚友、家人、上级与同事的 MBTI 类型，实时速查「我（{my_kind}）× TA」的协调度与沟通重点，并可一键导入团队动力学分析仪。</p>
 </section>"#
@@ -2390,7 +2507,7 @@ pub fn render_team_page(
     let mut html = shell_start("MBTI | 2–8 人团队动力学分析仪", Some(entitlement));
     html.push_str(r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">TEAM DYNAMICS ANALYZER · 2–8 MEMBERS</p>
+  <p class="eyebrow">团队动力学分析 · 2–8 人</p>
   <h1>团队动力学与盲区分析仪</h1>
   <p>自由组合 2–8 名项目、创业或家庭核心成员，立即透视四维结构、四大阵营比例、荣格八维覆盖热力、盲区预警与队内关键张力对。</p>
 </section>"#);
@@ -2611,7 +2728,7 @@ pub fn render_journal_page(
     html.push_str(&format!(
         r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">90-DAY PHASED GROWTH PLAN · SQLITE</p>
+  <p class="eyebrow">90 天分阶段成长计划</p>
   <h1>{active_kind} 90 天分阶段成长计划与观察日记</h1>
   <p>总进度：<b>{done_count} / {}（{pct}%）</b>。这不是可以随便乱点的列表——按周顺序解锁、每项打卡必须填写至少 {MIN_CHECKIN_PROOF_CHARS} 字的真实完成记录与感受。</p>
   <form class="filter-bar" method="get" action="/journal" style="margin-top:14px">
@@ -2923,7 +3040,7 @@ pub fn render_services_page(
         r#"<main class="content-page">
 <section class="services-hero">
   <div>
-    <p class="eyebrow">PERSONAL DEVELOPMENT STUDIO</p>
+    <p class="eyebrow">个人成长中心</p>
     <h1>把人格洞察变成真实世界里的行动杠杆</h1>
     <p>围绕当前档案（{my_kind}）一站直达 84+ 细分职业库、90 天分阶段成长计划、亲友关系簿、团队动力学分析与六大定制专栏。</p>
     <div class="hero-actions">
@@ -2933,7 +3050,7 @@ pub fn render_services_page(
     </div>
   </div>
   <aside>
-    <span>CURRENT PROFILE</span>
+    <span>当前档案</span>
     <strong>{my_kind}</strong>
     <p>{}</p>
   </aside>
@@ -2982,7 +3099,7 @@ pub fn render_theory_page(entitlement: &EntitlementSnapshot) -> String {
     html.push_str(r#"<main class="content-page">
 <section class="editorial-hero theory-hero">
   <div>
-    <p class="eyebrow">THEORY & METHODOLOGY</p>
+    <p class="eyebrow">理论与方法论</p>
     <h1>理解四维偏好、20 项子维度与荣格八维</h1>
     <p>MBTI 与荣格认知功能不是用来给人贴死板标签的工具，而是帮助你识别能量流向、信息入口、决策逻辑与高压失衡模式的精密地图。</p>
   </div>
@@ -2995,7 +3112,7 @@ pub fn render_theory_page(entitlement: &EntitlementSnapshot) -> String {
   <article><b>J / P</b><h2>行动节奏（判断 vs 知觉）</h2><p>J 喜欢提前规划、明确边界与及早定案闭环；P 偏好保留弹性、动态试探并在真实变化中即时调整。</p></article>
 </section>
 <section class="np-explainer">
-  <div><p class="eyebrow">MOST CONFUSED DISTINCTION</p><h2>直觉 N 与知觉 P 的本质区别</h2></div>
+  <div><p class="eyebrow">最常见混淆</p><h2>直觉 N 与知觉 P 的本质区别</h2></div>
   <article><h3>直觉 N（信息获取镜头）</h3><p>属于 S/N 维度，回答「你首先看到什么」。N 型大脑习惯把碎片压缩成模式、概念与未来趋势，与是否守时或爱做计划无关。</p></article>
   <article><h3>知觉 P（外部行动节奏）</h3><p>属于 J/P 维度，回答「你如何组织生活与决策收口」。P 型大脑希望在截止前保留探索空间与调整余地。</p></article>
   <blockquote>一句话记住：N 是看世界的望远镜，P 是行动时的灵活方向盘。NJ 可以极具直觉洞察又极其自律规划；SP 可以极其务实落地又热爱即兴应变。</blockquote>
@@ -3058,7 +3175,7 @@ pub fn render_pro_page(
     let mut html = shell_start("MBTI Pro | 专业版权益与订阅中心", Some(entitlement));
     html.push_str(r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">MBTI PRO COMMERCIAL SUITE</p>
+  <p class="eyebrow">MBTI Pro 会员权益</p>
   <h1>MBTI Pro 专业版权益中心</h1>
   <p>一次解锁全部深度测评、20 项子维度、荣格八维与阴影/Loop/Grip、84+ 细分职业库、96 专栏 576 节、256 组双向关系手册、无限关系簿、团队分析、90 天成长日记与 22 章 PDF/Word 导出。</p>
 </section>"#);
@@ -3323,7 +3440,7 @@ pub fn render_pro_gate_page(
         &format!("Pro 权益解锁 | {}", gate.title()),
         Some(entitlement),
     );
-    html.push_str(r#"<main class="content-page"><section class="content-intro"><p class="eyebrow">PRO FEATURE PREVIEW</p><h1>此深度功能属于 MBTI Pro 专业版</h1></section>"#);
+    html.push_str(r#"<main class="content-page"><section class="content-intro"><p class="eyebrow">Pro 专业版功能</p><h1>此深度功能属于 MBTI Pro 专业版</h1></section>"#);
     html.push_str(&pro_lock_card(gate, entitlement, next_path));
     html.push_str(r#"<p style="margin-top:16px"><a href="/" style="color:var(--teal-dark);font-weight:850">← 返回首页继续免费体验 40 题与图鉴</a></p></main>"#);
     html.push_str(shell_end());
@@ -3341,7 +3458,7 @@ pub fn render_privacy_page(
     html.push_str(&format!(
         r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">PRIVACY & SCIENTIFIC BOUNDARIES</p>
+  <p class="eyebrow">隐私政策与科学边界</p>
   <h1>隐私政策、数据主权与科学使用边界</h1>
   <p>面向公开应用商店与桌面分发的透明合规说明。请同时查阅 <a href="/terms" style="color:var(--teal-dark);font-weight:850">《服务条款、自动续费与退款协议》</a>。</p>
 </section>
@@ -3382,7 +3499,7 @@ pub fn render_terms_page(entitlement: &EntitlementSnapshot, support_email: Optio
     html.push_str(&format!(
         r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">TERMS OF SERVICE & BILLING POLICY</p>
+  <p class="eyebrow">服务条款与订阅协议</p>
   <h1>服务条款、自动续费规则与退款说明</h1>
   <p>使用本应用及开通 MBTI Pro 专业版权益前，请阅读以下核心商业与使用条款。</p>
 </section>

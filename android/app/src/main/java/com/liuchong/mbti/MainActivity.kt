@@ -61,11 +61,15 @@ class MainActivity : Activity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(247, 246, 242)) }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             bottomSystemInsetPx = bars.bottom
-            view.setPadding(0, bars.top, 0, bars.bottom)
+            view.setPadding(0, bars.top, 0, maxOf(bars.bottom, ime.bottom))
             insets
         }
-        webView = WebView(this).apply { visibility = View.INVISIBLE }
+        webView = WebView(this).apply {
+            visibility = View.INVISIBLE
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
         progress = ProgressBar(this)
         status = TextView(this).apply {
             text = getString(R.string.starting)
@@ -140,7 +144,7 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 val bottomInsetCss = bottomSystemInsetPx / resources.displayMetrics.density
                 view.evaluateJavascript(
-                    "document.documentElement.style.setProperty('--android-bottom-inset', '${bottomInsetCss}px')",
+                    "(()=>{const s=document.documentElement.style;s.setProperty('--android-bottom-inset','${bottomInsetCss}px');s.setProperty('--app-bottom-inset','0px');})()",
                     null
                 )
                 injectPlayBillingUi(view, url)
@@ -288,11 +292,25 @@ class MainActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun handleBack() {
+    private fun fallbackNavigateBack() {
         if (::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
         } else {
             super.onBackPressed()
+        }
+    }
+
+    private fun handleBack() {
+        if (!::webView.isInitialized || webView.visibility != View.VISIBLE) {
+            fallbackNavigateBack()
+            return
+        }
+        webView.evaluateJavascript(
+            "(function(){try{return Boolean(window.__mbtiHandleBack&&window.__mbtiHandleBack());}catch(e){return false;}})()"
+        ) { result ->
+            if (result != "true") {
+                fallbackNavigateBack()
+            }
         }
     }
 

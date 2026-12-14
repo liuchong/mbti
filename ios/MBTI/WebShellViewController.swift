@@ -71,6 +71,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
         webView.navigationDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.bounces = false
     }
 
     private func startApplication() {
@@ -120,14 +121,26 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
         status.text = message
     }
 
+    private func applyBottomInsetCss() {
+        let inset = view.safeAreaInsets.bottom
+        webView.evaluateJavaScript(
+            "(()=>{const s=document.documentElement.style;s.setProperty('--android-bottom-inset','\(inset)px');s.setProperty('--app-bottom-inset','\(inset)px');})()",
+            completionHandler: nil
+        )
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        if !webView.isHidden {
+            applyBottomInsetCss()
+        }
+    }
+
     private func revealWebView() {
         progress.stopAnimating()
         status.isHidden = true
         webView.isHidden = false
-        let inset = view.safeAreaInsets.bottom
-        webView.evaluateJavaScript(
-            "document.documentElement.style.setProperty('--android-bottom-inset', '\(inset)px')"
-        )
+        applyBottomInsetCss()
     }
 
     private func handleBillingAction(_ action: BillingAction) {

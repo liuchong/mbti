@@ -212,45 +212,173 @@ pub fn compare_types(left_kind: &str, right_kind: &str) -> CompareAnalysis {
         },
     ];
 
-    let self_checks = [
-        SelfCheckPrompt {
-            scene: "1. 刚拿到一项完全陌生的新任务时，你的第一直觉动作是？",
-            left_signal: format!(
-                "更偏 {}：先启动「{}」，围绕「{}」来打开局面。",
-                left.kind, left.functions_conscious[0], left.strengths[0].title
-            ),
-            right_signal: format!(
-                "更偏 {}：先启动「{}」，围绕「{}」来打开局面。",
-                right.kind, right.functions_conscious[0], right.strengths[0].title
-            ),
-        },
-        SelfCheckPrompt {
-            scene: "2. 当重要方案遭到质疑或陷入僵局时，你内心最先冒出的判断标准是？",
-            left_signal: format!("更偏 {}：{}", left.kind, left.decision_mechanism),
-            right_signal: format!("更偏 {}：{}", right.kind, right.decision_mechanism),
-        },
-        SelfCheckPrompt {
-            scene: "3. 连续高强度疲惫且压力爆表时，你更容易呈现哪种失衡状态？",
-            left_signal: format!(
-                "更偏 {}（{}）：{}",
-                left.kind, left.grip_pattern.name, left.grip_pattern.symptoms
-            ),
-            right_signal: format!(
-                "更偏 {}（{}）：{}",
-                right.kind, right.grip_pattern.name, right.grip_pattern.symptoms
-            ),
-        },
-        SelfCheckPrompt {
-            scene: "4. 哪种外界对待方式会让你最快感到烦躁或想立刻抽离？",
-            left_signal: format!("更偏 {}：{}", left.kind, left.communication.dislikes),
-            right_signal: format!("更偏 {}：{}", right.kind, right.communication.dislikes),
-        },
-        SelfCheckPrompt {
-            scene: "5. 抛开社会期待，完成哪类事情后你会获得最深沉的满足感？",
-            left_signal: format!("更偏 {}：{}", left.kind, left.inner_motivation),
-            right_signal: format!("更偏 {}：{}", right.kind, right.inner_motivation),
-        },
-    ];
+    let left_tf = left.kind.chars().nth(2).unwrap_or('T');
+    let right_tf = right.kind.chars().nth(2).unwrap_or('T');
+    let left_sn = left.kind.chars().nth(1).unwrap_or('N');
+    let right_sn = right.kind.chars().nth(1).unwrap_or('N');
+    let left_jp = left.kind.chars().nth(3).unwrap_or('P');
+    let right_jp = right.kind.chars().nth(3).unwrap_or('P');
+    let left_ei = left.kind.chars().next().unwrap_or('I');
+    let right_ei = right.kind.chars().next().unwrap_or('E');
+
+    let same_prompt = left.kind == right.kind;
+    let self_checks = if same_prompt {
+        [
+            SelfCheckPrompt {
+                scene: "1. 周末自由且无人打扰时，你最自然的充能节奏是？",
+                left_signal: format!(
+                    "确认是 {}：深度投入「{}」带来的心流或个人探索中。",
+                    left.kind, left.strengths[0].title
+                ),
+                right_signal: "或许有偏差：其实我必须靠外出见人、即时变化或外部规则才不焦躁。"
+                    .to_string(),
+            },
+            SelfCheckPrompt {
+                scene: "2. 做完一次重要选择后，你内心最容易反复校验的是？",
+                left_signal: format!(
+                    "确认是 {}：逻辑/价值观是否契合「{}」。",
+                    left.kind, left.inner_motivation
+                ),
+                right_signal: "或许有偏差：我更在意有没有按传统稳妥经验或外部一致意见办事。"
+                    .to_string(),
+            },
+            SelfCheckPrompt {
+                scene: "3. 团队陷入僵局时，你下意识最想扮演哪个角色？",
+                left_signal: format!("确认是 {}：{}", left.kind, left.workplace_role),
+                right_signal: "或许有偏差：更习惯退后观望气氛或直接按他人排好的分工执行。"
+                    .to_string(),
+            },
+            SelfCheckPrompt {
+                scene: "4. 出现突发变故打乱原有节奏时，你的第一反应？",
+                left_signal: format!(
+                    "确认是 {}：借主导「{}」快速重新锚定局面。",
+                    left.kind, left.functions_conscious[0]
+                ),
+                right_signal: "或许有偏差：感到彻底不知所措，只能依赖熟悉流程硬扛。".to_string(),
+            },
+            SelfCheckPrompt {
+                scene: "5. 连续几周透支疲劳后，你最常滑向哪种失衡警告？",
+                left_signal: format!(
+                    "确认是 {}：容易踩进「{}」对应的消耗模式。",
+                    left.kind, left.blindspots[0].title
+                ),
+                right_signal: "或许有偏差：试着用上面的「高混淆类型」切换一个相邻类型对照看看。"
+                    .to_string(),
+            },
+        ]
+    } else {
+        [
+            SelfCheckPrompt {
+                scene: "1. 刚拿到一个跨领域、信息杂乱的新任务时，你第一反应先干嘛？",
+                left_signal: format!(
+                    "更偏 {}：先抓「{}」（{}），把「{}」当作第一个切入口。",
+                    left.kind,
+                    left.functions_conscious[0],
+                    if left_sn == 'N' {
+                        "先找背后趋势或底层框架"
+                    } else {
+                        "先看已有真实样本与边界条件"
+                    },
+                    left.strengths[0].title
+                ),
+                right_signal: format!(
+                    "更偏 {}：先调动「{}」（{}），围绕「{}」立刻打开局面。",
+                    right.kind,
+                    right.functions_conscious[0],
+                    if right_sn == 'N' {
+                        "先发散重构方向与全局图景"
+                    } else {
+                        "先从眼下可落地的具体抓手推进"
+                    },
+                    right.strengths[0].title
+                ),
+            },
+            SelfCheckPrompt {
+                scene: "2. 当两个方案看起来都能完成任务，你内心真正的淘汰标准是？",
+                left_signal: format!(
+                    "更偏 {}：只要「{}」过关就行——{}。",
+                    left.kind,
+                    if left_tf == 'T' {
+                        "逻辑因果或投入产出"
+                    } else {
+                        "内在真实感受与人际质感"
+                    },
+                    if left_tf == 'T' {
+                        "就算大家一开始不习惯，也选结构更硬核的那套"
+                    } else {
+                        "如果大家做着别扭或违背我心底在意，效率再高也不舒服"
+                    }
+                ),
+                right_signal: format!(
+                    "更偏 {}：优先守护「{}」——{}。",
+                    right.kind,
+                    if right_tf == 'T' {
+                        "客观标准与可验证效果"
+                    } else {
+                        "价值认同与关系温度"
+                    },
+                    if right_tf == 'T' {
+                        "习惯先挑漏洞校准对错，再安抚情绪细节"
+                    } else {
+                        "更看重方案是否真心合理、参与者能否彼此信任"
+                    }
+                ),
+            },
+            SelfCheckPrompt {
+                scene: "3. 面对一周未完事项与突发新机会，你的日程开关倾向哪边？",
+                left_signal: format!(
+                    "更偏 {}：{}",
+                    left.kind,
+                    if left_jp == 'J' {
+                        "事情没落地心里就不踏实，哪怕提前压缩选项也要早点定盘收口"
+                    } else {
+                        "不喜欢被早早锁死路径，保留弹性让我随时吸收新线索调整出更优解"
+                    }
+                ),
+                right_signal: format!(
+                    "更偏 {}：{}",
+                    right.kind,
+                    if right_jp == 'J' {
+                        "有清晰时间表、截止线和定稿节点时才最从容，临时乱变最耗精力"
+                    } else {
+                        "在自由探索和临时应变时最有活力，过早写死细则反而容易卡住手脚"
+                    }
+                ),
+            },
+            SelfCheckPrompt {
+                scene: "4. 刚结束连续 3 小时陌生社交或高密度讨论后，你在想什么？",
+                left_signal: format!(
+                    "更偏 {}：{}",
+                    left.kind,
+                    if left_ei == 'I' {
+                        "哪怕刚才聊得不错，回家路上也必须彻底安静独处回血，脑子才重新转起来"
+                    } else {
+                        "状态反而热起来了，还想把刚才迸出的点子找人继续撞一撞或趁热推进"
+                    }
+                ),
+                right_signal: format!(
+                    "更偏 {}：{}",
+                    right.kind,
+                    if right_ei == 'I' {
+                        "觉得电量掉得很快，需要关掉聊天窗口、先消化完刚刚记下的信息碎片"
+                    } else {
+                        "越和有想法的人对话越来劲，一个人闷头闭门太久反而容易思路变窄"
+                    }
+                ),
+            },
+            SelfCheckPrompt {
+                scene: "5. 哪一句平时来自伴侣或同事的评价，最容易瞬间戳中你的盲区？",
+                left_signal: format!(
+                    "更偏 {}：别人总提醒我容易「{}」，平时没在意但疲惫时确实明显。",
+                    left.kind, left.blindspots[0].title
+                ),
+                right_signal: format!(
+                    "更偏 {}：别人常反馈我在压力下容易「{}」，越急越管不住这股惯性。",
+                    right.kind, right.blindspots[0].title
+                ),
+            },
+        ]
+    };
 
     CompareAnalysis {
         left,
@@ -262,5 +390,41 @@ pub fn compare_types(left_kind: &str, right_kind: &str) -> CompareAnalysis {
         headline,
         rows,
         self_checks,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confusing_presets_self_checks_are_distinct_and_non_redundant() {
+        for preset in CONFUSING_PRESETS {
+            let cmp = compare_types(preset.left, preset.right);
+            for (idx, item) in cmp.self_checks.iter().enumerate() {
+                assert!(!item.scene.is_empty());
+                assert_ne!(
+                    item.left_signal, item.right_signal,
+                    "{} vs {} check {idx} should not duplicate signals",
+                    preset.left, preset.right
+                );
+                assert!(
+                    item.left_signal.contains(preset.left)
+                        && item.right_signal.contains(preset.right),
+                    "self-check should name both compared types cleanly"
+                );
+                // Ensure we do not verbatim-repeat the decision_mechanism table row
+                assert!(
+                    !item.left_signal.contains(cmp.left.decision_mechanism),
+                    "self-check should offer scenario choices rather than verbatim table text"
+                );
+            }
+        }
+        let same = compare_types("INFJ", "INFJ");
+        assert_eq!(same.self_checks.len(), 5);
+        assert_ne!(
+            same.self_checks[0].left_signal,
+            same.self_checks[0].right_signal
+        );
     }
 }

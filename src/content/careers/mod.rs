@@ -207,14 +207,54 @@ pub fn career_fit_for_type(entry: &CareerEntry, kind: &str) -> CareerFitAssessme
     let profile = profile_for(kind);
     let strategy = career_profile_for(kind);
     let is_recommended = strategy.recommended_career_slugs.contains(&entry.slug);
-    let is_best = entry.best_types.contains(&kind);
-    let is_secondary = entry.secondary_types.contains(&kind);
+    let best_pos = entry.best_types.iter().position(|t| *t == kind);
+    let sec_pos = entry.secondary_types.iter().position(|t| *t == kind);
+    let is_best = best_pos.is_some();
+    let is_secondary = sec_pos.is_some();
+
+    let max_shared_best = entry
+        .best_types
+        .iter()
+        .map(|candidate| {
+            candidate
+                .chars()
+                .zip(kind.chars())
+                .filter(|(a, b)| a == b)
+                .count()
+        })
+        .max()
+        .unwrap_or(1);
+    let max_shared_sec = entry
+        .secondary_types
+        .iter()
+        .map(|candidate| {
+            candidate
+                .chars()
+                .zip(kind.chars())
+                .filter(|(a, b)| a == b)
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    let role_affinity = entry
+        .best_types
+        .iter()
+        .any(|t| profile_for(t).role_slug == profile.role_slug);
 
     if is_best || is_recommended {
+        let score = if is_best && is_recommended {
+            let rank_bonus = best_pos.map(|p| 3usize.saturating_sub(p)).unwrap_or(0) as u8;
+            (91 + rank_bonus + u8::from(role_affinity)).clamp(90, 96)
+        } else if is_best {
+            let rank_bonus = best_pos.map(|p| 3usize.saturating_sub(p)).unwrap_or(0) as u8;
+            (85 + rank_bonus).clamp(84, 89)
+        } else {
+            (83 + u8::from(is_secondary) * 3 + u8::from(role_affinity) * 2).clamp(82, 88)
+        };
         CareerFitAssessment {
             kind: kind.to_string(),
             level_label: "核心高适配",
-            score: if is_best && is_recommended { 93 } else { 88 },
+            score,
             summary: format!(
                 "{}（{}）的核心工作节奏与 {} 高度契合，你的主导认知链 {} 可以在这类岗位高频产出结构性价值。",
                 profile.kind,
@@ -223,70 +263,135 @@ pub fn career_fit_for_type(entry: &CareerEntry, kind: &str) -> CareerFitAssessme
                 profile.functions_conscious[..2].join(" + ")
             ),
             strengths_in_role: format!(
-                "你的优势「{}」与「{}」能直接对应此岗位的核心要求：{}",
-                profile.strengths[0].title, profile.strengths[1].title, entry.cognitive_fit
+                "你的优势「{}」「{}」与「{}」能直接对应此岗位核心诉求：{}；环境诉求上，建议重点对齐「{}」。",
+                profile.strengths[0].title,
+                profile.strengths[1].title,
+                profile.strengths[2].title,
+                entry.cognitive_fit,
+                strategy.ideal_work_env.feedback_cycle
             ),
             watchouts_in_role: format!(
-                "即使高适配，也需防范你的盲点「{}」被该岗位的消耗源放大：{}",
-                profile.blindspots[0].title, entry.energy_drains
+                "即使高适配，也需防范你的盲点「{}」与「{}」被该岗位消耗源放大：{}",
+                profile.blindspots[0].title, profile.blindspots[1].title, entry.energy_drains
             ),
         }
     } else if is_secondary {
+        let sec_bonus = sec_pos.map(|p| 3usize.saturating_sub(p)).unwrap_or(0) as u8;
+        let score = (72 + sec_bonus + (max_shared_best.min(3) as u8) + u8::from(role_affinity))
+            .clamp(71, 79);
         CareerFitAssessment {
             kind: kind.to_string(),
             level_label: "跨界潜力适配",
-            score: 77,
+            score,
             summary: format!(
                 "{}（{}）在 {} 中具备很强的差异化竞争力：虽然不是最刻板的默认人选，但往往能带入同行稀缺的视角。",
                 profile.kind, profile.name, entry.title
             ),
             strengths_in_role: format!(
-                "你可以用「{}」作为切入武器，补强团队常规做法的盲区。",
-                profile.strengths[0].title
+                "你可以用「{}」与「{}」作为切入武器，补强团队常规做法的盲区。",
+                profile.strengths[0].title, profile.strengths[2].title
             ),
             watchouts_in_role: format!(
-                "入场前建议重点评估该岗位日常中的高频要求：{}，并提前设计搭档互补机制。",
-                entry.energy_drains
+                "入场前建议重点评估该岗位日常中的高频要求：{}，并刻意防止「{}」在压力下暴露，提前设计搭档互补机制。",
+                entry.energy_drains, profile.blindspots[0].title
+            ),
+        }
+    } else if max_shared_best >= 3 {
+        let score = (62 + max_shared_sec.min(4) as u8 + u8::from(role_affinity) * 2).clamp(61, 69);
+        CareerFitAssessment {
+            kind: kind.to_string(),
+            level_label: "条件适配 · 需选对细分团队",
+            score,
+            summary: format!(
+                "{} 通常更依赖 {} 等类型的自然偏好；{}（{}）与高适配阵营共享 {} 项核心倾向，选对细分子方向依然可以做得游刃有余。",
+                entry.title,
+                entry.best_types.join(" / "),
+                profile.kind,
+                profile.name,
+                max_shared_best
+            ),
+            strengths_in_role: format!(
+                "可优先把工作比重挪向发挥「{}」的模块，并确保团队符合「{}」。",
+                profile.strengths[0].title, strategy.ideal_work_env.autonomy_need
+            ),
+            watchouts_in_role: format!(
+                "警惕长期硬扛非偏好环节叠加「{}」导致的隐性耗竭：{}；必要时通过分工或接口重构减负。",
+                profile.blindspots[0].title, entry.energy_drains
             ),
         }
     } else {
-        // Compute shared-axis similarity with best_types
-        let max_shared = entry
-            .best_types
-            .iter()
-            .map(|candidate| {
-                candidate
-                    .chars()
-                    .zip(kind.chars())
-                    .filter(|(a, b)| a == b)
-                    .count()
-            })
-            .max()
-            .unwrap_or(1);
-        let (label, score) = if max_shared >= 3 {
-            ("条件适配 · 需选对细分团队", 68)
-        } else {
-            ("逆偏好挑战 · 需强任务重构", 56)
-        };
+        let score = (44
+            + (max_shared_best * 4) as u8
+            + (max_shared_sec.min(3) * 2) as u8
+            + u8::from(role_affinity) * 3)
+            .clamp(42, 59);
         CareerFitAssessment {
             kind: kind.to_string(),
-            level_label: label,
+            level_label: "逆偏好挑战 · 需强任务重构",
             score,
             summary: format!(
-                "{} 通常更依赖 {} 等类型的自然偏好；{}（{}）胜任此岗位并非不可能，但需要更清楚地挑选细分子方向或配置搭档。",
+                "{} 高度依赖 {} 的工作惯性，与 {}（{}）的自然能量流差异较大；若已身处该岗位，关键是改造任务重心而非长期硬憋。",
                 entry.title,
                 entry.best_types.join(" / "),
                 profile.kind,
                 profile.name
             ),
             strengths_in_role: format!(
-                "若你已在该岗位，可优先把工作比重挪向发挥「{}」的环节，并争取「{}」型工作环境。",
-                profile.strengths[0].title, strategy.ideal_work_env.autonomy_need
+                "用「{}」和「{}」切入该领域内的分析、策略或协作改进环节，不要同质化拼消耗。",
+                profile.strengths[0].title, profile.strengths[1].title
             ),
             watchouts_in_role: format!(
-                "警惕长期硬扛自身非偏好任务导致的隐性耗竭：{}；必要时通过分工或横向转岗降低消耗。",
-                entry.energy_drains
+                "该岗位常见的消耗源「{}」极易触发你的「{}」，建议同步评估斜杠微调或低风险转行实验。",
+                entry.energy_drains, profile.blindspots[0].title
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::PERSONALITY_KINDS;
+    use std::collections::HashSet;
+
+    #[test]
+    fn career_fit_scoring_preserves_bounds_ordering_and_differentiation() {
+        let mut distinct_scores = HashSet::new();
+        for &kind in &PERSONALITY_KINDS {
+            let mut best_min = u8::MAX;
+            let mut sec_max = 0u8;
+            let mut rev_max = 0u8;
+            for entry in all_careers() {
+                let fit = career_fit_for_type(entry, kind);
+                assert!(
+                    (42..=96).contains(&fit.score),
+                    "{kind} / {} score {} out of range",
+                    entry.slug,
+                    fit.score
+                );
+                distinct_scores.insert(fit.score);
+                if entry.best_types.contains(&kind) {
+                    best_min = best_min.min(fit.score);
+                } else if !career_profile_for(kind)
+                    .recommended_career_slugs
+                    .contains(&entry.slug)
+                {
+                    if entry.secondary_types.contains(&kind) {
+                        sec_max = sec_max.max(fit.score);
+                    } else {
+                        rev_max = rev_max.max(fit.score);
+                    }
+                }
+            }
+            assert!(
+                best_min > sec_max && sec_max >= rev_max,
+                "{kind} ordering violated: best_min={best_min}, sec_max={sec_max}, rev_max={rev_max}"
+            );
+        }
+        assert!(
+            distinct_scores.len() >= 10,
+            "career scores should be nuanced rather than 4 flat constants, got {:?}",
+            distinct_scores
+        );
     }
 }

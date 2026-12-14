@@ -440,17 +440,7 @@ fn comm_playbook(
         listener.kind, listener.communication.dislikes, speaker.communication.style
     );
 
-    let sample_line = if axis_char(listener.kind, 2) == 'T' {
-        format!(
-            "「我非常看重你对这件事的判断（针对 {}）。我把目标和现状压缩成了两页事实：核心卡点在 X，我建议走方案 A，如果你看到逻辑或执行漏洞请直接指出来，我们一起定夺。」",
-            listener.kind
-        )
-    } else {
-        format!(
-            "「我知道你在这件事上花了很多心思（针对 {}），我也很在意你此刻的感受。我有个补充想法，想先听听你觉得怎么安排会让你既安心又顺手？」",
-            listener.kind
-        )
-    };
+    let sample_line = natural_sample_line(speaker.kind, listener.kind, relation);
 
     CommPlaybook {
         speaker: speaker.kind,
@@ -531,20 +521,57 @@ fn build_misunderstandings(
         });
     }
 
-    // Pad up to 3 with profile-specific cognitive blindspot misunderstandings if same or near-same types
     if rows.len() < 3 {
-        rows.push(MisunderstandingRow {
-            actor_intent: format!("{} 依照自身盲区前兆「{}」作出本能反应。", lp.kind, lp.blindspots[0].title),
-            misread_as: format!("{} 容易把这种压力习惯解读成缺乏诚意或固执对抗。", rp.kind),
-            translation: format!("翻译句：「我一紧张就容易掉进『{}』的惯性里，如果我语气或节奏不对，请直接提醒我暂停一下。」", lp.blindspots[0].title),
-        });
-    }
-    if rows.len() < 3 {
-        rows.push(MisunderstandingRow {
-            actor_intent: format!("{} 在面对压力或分歧时触发「{}」的自然防御。", rp.kind, rp.blindspots[0].title),
-            misread_as: format!("{} 误以为对方在否定彼此共识或故意冷处理。", lp.kind),
-            translation: format!("翻译句：「我刚才启动了『{}』的自保模式，其实我依然站在你这边，我们换个更缓和的方式拆解。」", rp.blindspots[0].title),
-        });
+        if lp.kind == rp.kind {
+            rows.push(MisunderstandingRow {
+                actor_intent: format!(
+                    "双方同时在细节或结论上触发同型盲区「{}」，各自坚持自己的推导口径。",
+                    lp.blindspots[0].title
+                ),
+                misread_as: "两个极像的人一旦在微小假设上分叉，反而更容易互指固执或各干各的。".to_string(),
+                translation: format!(
+                    "翻译句：「我们思路太像了，可能同时落进了『{}』；先各自退后一步，请外部视角帮忙核对一次。」",
+                    lp.blindspots[0].title
+                ),
+            });
+            rows.push(MisunderstandingRow {
+                actor_intent: format!(
+                    "在疲惫或节奏拉紧时，双方一起忽略了另一项共同短板「{}」。",
+                    lp.blindspots[1].title
+                ),
+                misread_as: "互相以为对方会主动补位这一环，结果共同踩进同一处遗漏后彼此埋怨。"
+                    .to_string(),
+                translation: format!(
+                    "翻译句：「『{}』我们俩都不太擅长，这次明确排定谁负责兜底核查，不靠猜心。」",
+                    lp.blindspots[1].title
+                ),
+            });
+        } else {
+            rows.push(MisunderstandingRow {
+                actor_intent: format!(
+                    "{} 依照自身盲区前兆「{}」作出本能反应。",
+                    lp.kind, lp.blindspots[0].title
+                ),
+                misread_as: format!("{} 容易把这种压力习惯解读成缺乏诚意或固执对抗。", rp.kind),
+                translation: format!(
+                    "翻译句：「我一紧张就容易掉进『{}』的惯性里，如果我语气或节奏不对，请直接提醒我暂停一下。」",
+                    lp.blindspots[0].title
+                ),
+            });
+            if rows.len() < 3 {
+                rows.push(MisunderstandingRow {
+                    actor_intent: format!(
+                        "{} 在面对压力或分歧时触发「{}」的自然防御。",
+                        rp.kind, rp.blindspots[0].title
+                    ),
+                    misread_as: format!("{} 误以为对方在否定彼此共识或故意冷处理。", lp.kind),
+                    translation: format!(
+                        "翻译句：「我刚才启动了『{}』的自保模式，其实我依然站在你这边，我们换个更缓和的方式拆解。」",
+                        rp.blindspots[0].title
+                    ),
+                });
+            }
+        }
     }
     if rows.len() < 3 {
         rows.push(MisunderstandingRow {
@@ -596,12 +623,12 @@ fn build_collaboration(
     );
 
     let peer_and_cofounder = format!(
-        "平级同事与合伙人建议：在「{}」格局下，平级协作要把接口交付物写清而非靠口头模糊默契；若联合创业或核心合伙，务必提前约定双方各自的一票决定领域（{} 管「{}」相关决策，{} 管「{}」相关决策），重大分歧引入客观第三方数据仲裁。",
+        "平级同事与合伙人建议：在「{}」格局下，平级协作要把接口交付物写清而非靠口头模糊默契；若联合创业或核心合伙，务必提前约定双方各自的一票决定领域（{} 管{}，{} 管{}），重大分歧引入客观第三方数据仲裁。",
         relation.label(),
         lp.kind,
-        lp.workplace_role.chars().take(28).collect::<String>(),
+        decision_domain_for(lp.kind),
         rp.kind,
-        rp.workplace_role.chars().take(28).collect::<String>()
+        decision_domain_for(rp.kind)
     );
 
     CollaborationPlaybook {
@@ -612,15 +639,85 @@ fn build_collaboration(
     }
 }
 
+fn decision_domain_for(kind: &str) -> &'static str {
+    match kind {
+        "INTJ" => "长期技术架构、产品终局蓝图与风险止损边界",
+        "INTP" => "底层原理建模、技术可行性校验与系统逻辑一致性",
+        "ENTJ" => "整体商业目标推进、资源配置与跨部门关键拍板",
+        "ENTP" => "新赛道路线破局、概念创新与外部生态合作拓展",
+        "INFJ" => "长期用户意义洞察、核心文化价值观与组织信任氛围",
+        "INFP" => "品牌精神内核、原创叙事表达与用户体验真实共情",
+        "ENFJ" => "团队凝聚力建设、外部关键伙伴动员与人才成长培育",
+        "ENFP" => "早期创意孵化、跨界联动传播与用户社区活力",
+        "ISTJ" => "质量与合规标准、关键里程碑交付与运营秩序保障",
+        "ISFJ" => "精细化运营维护、客户长期留存细节与团队后勤稳态",
+        "ESTJ" => "日常流程执行标准、预算考核与进度节点强力闭环",
+        "ESFJ" => "关键人际协调、服务体验一致性与组织日常润滑",
+        "ISTP" => "核心工具攻关、现场技术故障排除与精简实操方案",
+        "ISFP" => "产品视觉质感、界面审美细节与个体体验打磨",
+        "ESTP" => "一线业务攻坚、商务谈判破冰与突发危机临场兜底",
+        "ESFP" => "品牌现场呈现、客户情绪调动与高频互动传播",
+        _ => "自身最擅长的核心专业领域",
+    }
+}
+
+fn natural_sample_line(
+    speaker_kind: &str,
+    listener_kind: &str,
+    relation: IntertypeRelation,
+) -> String {
+    let base = match listener_kind {
+        "INTJ" => "「我先说结论和三年方向，目前只卡在第二个假设上；我列了 A/B 两套方案的代价，想请你用全局架构眼光帮我挑出隐患。」",
+        "INTP" => "「先不急着定流程，我想先跟你验证一个底层前提是不是自洽——如果条件 X 成立，后面这步推导是不是就不成立了？」",
+        "ENTJ" => "「目标和截止日我已经锁定了，现在需要拍板的是这一项资源取舍；A 路径更快、B 路径更稳，你更倾向怎么押注？」",
+        "ENTP" => "「常规解法我都看过了，但总觉得漏了个更好玩的反常识切口；咱俩先不设限碰撞十分钟，看看能不能翻出第三条路。」",
+        "INFJ" => "「我其实不只是在算眼前的效率，更担心这么做会不会伤到大家对这件事的信任感；你平时感触深，能跟我聊聊你的直觉吗？」",
+        "INFP" => "「我知道你对这件事的初衷很认真，我不想用死板规矩把你框住；你最在意哪一块底线？咱们先守住它再谈怎么改。」",
+        "ENFJ" => "「今天大家状态其实都挺拼的，就是沟通上稍微有点误会；我想先把节奏拉齐，你看看用什么方式同步最容易让大伙心安？」",
+        "ENFP" => "「我超喜欢你刚才那个点子里的灵光！为了不让这么棒的想法最后半途散掉，我来帮你接住落地清单，咱们挑最核心的一步先试？」",
+        "ISTJ" => "「这次的任务清单、验收标准和过去同类项目的踩坑记录我都整理成一页了，麻烦你按条核对一遍，确认没遗漏咱们就按表推进。」",
+        "ISFJ" => "「最近大家忙得连轴转，先谢谢你默默扛了这么多细节；下面这几件琐事不用你一个人兜底，我把明确分工拿出来咱们一起分。」",
+        "ESTJ" => "「进度表我按周拆好了，每项都有唯一责任人和交付标准；当前唯一超期项在这里，咱们直接对齐谁来收口、什么时候能交。」",
+        "ESFJ" => "「这段时间团队里的配合全靠你把大家攒在一起；我想跟你对一下接下来的安排，顺便听听身边伙伴最近有没有什么不顺手的地方。」",
+        "ISTP" => "「废话我不绕了，现场问题就出在这个环节；我拆了几个关键样本，咱们直接上手测五分钟看哪一版最稳、改动成本最低。」",
+        "ISFP" => "「我不拿条条框框硬套你了，你按你手感最自然的方式去做第一版，做完我们看着成品本身的感觉再一起微调细节。」",
+        "ESTP" => "「情况变了，现在最关键的是今天下午之前先把这单推进去；方案细节一边跑一边调，这个缺口交给我来顶，那块交给你破局。」",
+        "ESFP" => "「这事儿咱别闷在会议室里干聊了，走，现场把真实场景摆出来走一遍！先把氛围带起来，顺便把最卡人的地方当场解决。」",
+        _ => "「我把目前最关键的目标、卡点和各自需要配合的部分整理成一页了，先听听你的想法，看看怎么配合对我们俩都最顺手。」",
+    };
+    let tail = match relation {
+        IntertypeRelation::Supervisor => {
+            "（提示：先认可对方真实努力再提具体问题，能避免对方感到被审视。）"
+        }
+        IntertypeRelation::Supervisee => {
+            "（提示：遇到对方直白发问时先当作事实核对，把自身顾虑也清晰说出来。）"
+        }
+        IntertypeRelation::Beneficiary => {
+            "（提示：多用商量提问句「你觉得怎么更好」，少用单向定调。）"
+        }
+        IntertypeRelation::Benefactor => {
+            "（提示：吸收对方视角的同时，主动标出你最顺手的工作节奏。）"
+        }
+        _ if speaker_kind == listener_kind => {
+            "（提示：同型之间默契极高，关键决定前记得确认各自未明说的前提。）"
+        }
+        _ => "",
+    };
+    format!("{base}{tail}")
+}
+
 fn build_scenarios(
     lp: &'static PersonalityProfile,
     rp: &'static PersonalityProfile,
     scores: CompatibilityScores,
     relation: IntertypeRelation,
 ) -> [ScenarioDeepGuide; 5] {
+    let same_ei = axis_char(lp.kind, 0) == axis_char(rp.kind, 0);
     let same_jp = axis_char(lp.kind, 3) == axis_char(rp.kind, 3);
     let same_tf = axis_char(lp.kind, 2) == axis_char(rp.kind, 2);
     let same_sn = axis_char(lp.kind, 1) == axis_char(rp.kind, 1);
+    let l_stack = cognitive_stack(lp.kind);
+    let r_stack = cognitive_stack(rp.kind);
 
     let love_score = ((scores.overall as i32 + scores.values as i32) / 2
         + if matches!(
@@ -693,7 +790,15 @@ fn build_scenarios(
                 lp.kind, lp.communication.dislikes, rp.kind, rp.communication.dislikes
             ),
             rules: [
-                "提前对齐彼此最舒服的社交节奏（见面时长、提前预约还是随时即兴），绝不用回复快慢衡量交情深浅。".to_string(),
+                if same_ei {
+                    if axis_char(lp.kind, 0) == 'E' {
+                        "两人都爱外向互动，约定每周至少保留一次各自单独充能时间，避免高密度聚会后情绪透支。".to_string()
+                    } else {
+                        "两人都偏爱安静省力社交，无需靠高频闲聊证明亲近，哪怕隔周深聊一次依然高度同频。".to_string()
+                    }
+                } else {
+                    "提前对齐彼此最舒服的社交节奏（见面时长、提前预约还是随时即兴），绝不用回复快慢衡量交情深浅。".to_string()
+                },
                 format!("朋友遇困倾诉时，{} 和 {} 都要先问一句「今天想先吐槽缓口气，还是直接一起想办法？」。", lp.kind, rp.kind),
                 "尊重彼此截然不同的消费观与生活方式，少替对方操心怎么活才正确，多一起共享共同热爱的小事。".to_string(),
             ],
@@ -706,7 +811,16 @@ fn build_scenarios(
                 "{} 擅长「{}」，{} 擅长「{}」，在复杂项目里一攻一守、互查盲区，产出上限远超单一类型团队。",
                 lp.kind, lp.strengths[1].title, rp.kind, rp.strengths[1].title
             ),
-            trap: "若在前期未明确接口文档与决策拍板权，极易在截止日前因为节奏错位或标准不一爆发急躁指责。".to_string(),
+            trap: if !same_sn {
+                "一人重宏观构想与远景推演、一人重当下现实证据与执行成本，需求评审极易各说各话导致反复返工。".to_string()
+            } else if !same_jp {
+                "一人追求早锁定里程碑按计划交付、一人希望保留中后期灵活调优空间，临近上线容易互相催逼或抱怨改稿。".to_string()
+            } else {
+                format!(
+                    "在「{}」格局下若前期未写清接口边界与拍板权，极易把执行习惯差异放大成对个人专业度的怀疑。",
+                    relation.label()
+                )
+            },
             rules: [
                 "开工前用 10 分钟书面锁定目标定义、最终验收标准与各自独立负责区间，减少中途反复拉扯。".to_string(),
                 format!("评审方案时禁止情绪定性，{} 负责补足「{}」视角，{} 负责校验「{}」视角。", lp.kind, lp.strengths[0].title, rp.kind, rp.strengths[0].title),
@@ -719,10 +833,20 @@ fn build_scenarios(
             score: study_score,
             spark: format!(
                 "两人一个带来 {} 的认知切角，一个提供 {} 的互补校验，互相讲题与互审作品能让理解深度翻倍。",
-                cognitive_stack(lp.kind)[0],
-                cognitive_stack(rp.kind)[0]
+                l_stack[0],
+                r_stack[0]
             ),
-            trap: "若强迫两人使用完全一致的笔记格式、背诵节奏或作息时间表，很快会产生互相拖累与隐性烦躁。".to_string(),
+            trap: if same_sn && same_jp {
+                "两人切入视角与节奏高度相近，容易共同沉迷在舒适区方法里，同时漏掉对立面的实验检验或宏观反思。".to_string()
+            } else {
+                format!(
+                    "{} 惯用「{}」吸收知识，而 {} 依赖「{}」建构理解，若强迫彼此套用完全相同的进度表与笔记格式会很快烦躁。",
+                    lp.kind,
+                    func_cn(l_stack[0]),
+                    rp.kind,
+                    func_cn(r_stack[0])
+                )
+            },
             rules: [
                 "采用「独立按各自最爽方法学 + 每周固定 20 分钟费曼互讲与互挑漏洞」的松耦合共学模式。".to_string(),
                 format!("{} 重点帮 {} 检视盲区「{}」，{} 重点帮 {} 检视盲区「{}」。", lp.kind, rp.kind, rp.blindspots[0].title, rp.kind, lp.kind, lp.blindspots[0].title),
@@ -734,17 +858,25 @@ fn build_scenarios(
             label: "共同生活与室友/家庭",
             score: living_score,
             spark: format!(
-                "长期同住能让 {} 的生活气质与 {} 的日常长处融合成兼顾安稳与鲜活的家。",
-                lp.kind, rp.kind
+                "长期同住能让 {} 的「{}」与 {} 的「{}」互补融合，打造兼顾烟火气与秩序感的日常空间。",
+                lp.kind, lp.strengths[2].title, rp.kind, rp.strengths[2].title
             ),
             trap: if same_jp {
-                "生活节奏虽近，但如果都是高标准规划型容易在谁的规矩更对上较劲；若都是随性流动型则容易共同拖延账单与家务扫尾。".to_string()
+                if axis_char(lp.kind, 3) == 'J' {
+                    "两人都习惯按既有规则与整洁标准过日子，若前期未对齐家里究竟听谁的秩序，小事较真容易升级成冷战。".to_string()
+                } else {
+                    "两人都偏随性流动与看状态行动，短期相处很松弛自由，但时间久了容易在账单、家务扫尾和长期采购上共同拖延。".to_string()
+                }
             } else {
                 "J/P 节奏差是同居最大摩擦源：整洁归位时间、周末提前规划还是睡醒再说、突发改计划最容易引爆日常小火苗。".to_string()
             },
             rules: [
-                "清晰划分「公共区 3 条共同底线（如餐厨隔夜清、静音时间、共同账单透明）+ 个人空间互不干涉区」。".to_string(),
-                "用家电自动化（洗碗机/扫拖机）和固定轮值分工替代「谁看不下去谁闷头干最后委屈爆发」。".to_string(),
+                if same_jp && axis_char(lp.kind, 3) == 'P' {
+                    "把最讨厌但必须按时做的 3 件家务交由日历提醒和自动化工具（洗碗机/扫拖机/自动缴费），其余保持宽松留白。".to_string()
+                } else {
+                    "清晰划分「公共区 3 条共同底线（如餐厨隔夜清、静音时间、共同账单透明）+ 个人空间互不干涉区」。".to_string()
+                },
+                "用家电自动化和固定轮值分工替代「谁看不下去谁闷头干最后委屈爆发」。".to_string(),
                 "每天互相尊重至少 30 分钟独立独处或自由社交窗口，呼吸感是共同生活长治久安的秘密武器。".to_string(),
             ],
         },
@@ -940,4 +1072,47 @@ pub fn ranked_compatibility_groups(kind: &str) -> Vec<RankedCompatibilityGroup> 
             items: tension,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn all_256_pairs_avoid_boilerplate_truncation_and_same_type_repetition() {
+        let mut listener_lines = HashSet::new();
+        for &left in &PERSONALITY_KINDS_ORDER {
+            let mut same_count = 0usize;
+            for &right in &PERSONALITY_KINDS_ORDER {
+                let pair = analyze_pair(left, right);
+                assert!(!pair.left_to_right_comm.sample_line.contains("（针对 "));
+                assert!(!pair.right_to_left_comm.sample_line.contains("（针对 "));
+                assert!(
+                    !pair
+                        .collaboration_guide
+                        .peer_and_cofounder
+                        .contains("相关决策"),
+                    "truncated cofounder domain for {left} x {right}"
+                );
+                if left == "INTP" {
+                    listener_lines.insert(pair.left_to_right_comm.sample_line.clone());
+                }
+                if left == right {
+                    same_count += 1;
+                    assert_ne!(
+                        pair.misunderstanding_pairs[0].actor_intent,
+                        pair.misunderstanding_pairs[1].actor_intent,
+                        "same-type {left} should produce distinct misunderstanding rows"
+                    );
+                }
+            }
+            assert_eq!(same_count, 1);
+        }
+        assert_eq!(
+            listener_lines.len(),
+            16,
+            "every listener type should receive a tailored sample line"
+        );
+    }
 }

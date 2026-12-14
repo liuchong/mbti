@@ -2251,11 +2251,75 @@ html.native-app.app-navigating main {
 .tier-pill.tier-rules { background: #fdf3dc; color: #7a5812; }
 .tier-pill.tier-tension { background: #fbeae5; color: #9c3d24; }
 .tier-pill.tier-translate { background: #efe9f8; color: #5e3f8f; }
+.web-counter-btn {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
+  border-radius: 999px; border: 1px solid #cfe0dc; background: #eef7f4;
+  color: var(--teal-dark); font-size: 14px; font-weight: 900; cursor: pointer;
+}
+.web-scale-feedback {
+  margin-top: 12px; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px;
+  font-size: 13px; font-weight: 800; color: var(--teal-dark);
+}
+.web-auto-toggle {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  border-radius: 999px; border: 1px solid var(--soft-line); background: #fffdfa;
+  color: var(--muted); font-size: 12px; font-weight: 750; cursor: pointer;
+}
+.web-auto-toggle input { width: auto; min-height: 0; accent-color: var(--teal); }
+.web-shortcuts-tip {
+  margin: 8px 0 0; text-align: center; font-size: 12px; color: var(--muted);
+}
+.web-qmap-sheet {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 20px;
+  background: rgba(31,38,51,.44);
+}
+.web-qmap-sheet[hidden] { display: none; }
+.web-qmap-card {
+  width: min(620px, 100%); max-height: 80vh; display: flex; flex-direction: column; gap: 14px;
+  padding: 20px; border-radius: 18px; background: #fff; box-shadow: 0 18px 48px rgba(0,0,0,.18);
+}
+.web-qmap-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.web-qmap-grid {
+  overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 8px; padding: 4px 0;
+}
+.web-qmap-dot {
+  min-height: 40px; border-radius: 9px; border: 1px solid var(--soft-line); background: #f9faf8;
+  color: var(--muted); font-size: 13px; font-weight: 800; cursor: pointer;
+}
+.web-qmap-dot.done { border-color: #9ecfc6; background: #eaf6f3; color: var(--teal-dark); }
+.web-qmap-dot.current { border-color: var(--analyst); background: #efeafc; color: #54379b; font-weight: 950; }
+.cat-pills {
+  display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 6px;
+}
+.cat-pills a {
+  padding: 7px 14px; border-radius: 999px; border: 1px solid var(--soft-line); background: #fffdfa;
+  color: var(--muted); font-size: 13px; font-weight: 800;
+}
+.cat-pills a.active {
+  border-color: var(--teal); background: #e6f4f0; color: var(--teal-dark); font-weight: 900;
+}
+.compare-check-banner {
+  margin: 14px 0 4px; padding: 14px 18px; border-left: 4px solid var(--teal); border-radius: 10px;
+  background: #ecf7f4; color: var(--teal-dark); font-size: 14px; font-weight: 850;
+}
+.compare-check-card {
+  padding: 18px; border: 1px solid var(--soft-line); border-radius: 14px; background: #fffdfa;
+}
+.compare-check-card h3 { margin: 0 0 12px; font-size: 15px; line-height: 1.5; }
+.compare-check-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.compare-check-choice {
+  text-align: left; padding: 12px 14px; border: 1px solid var(--soft-line); border-radius: 10px;
+  background: #fff; color: var(--ink); font-size: 13.5px; line-height: 1.6; cursor: pointer;
+}
+.compare-check-choice.picked-left { border-color: var(--teal); background: #e8f5f2; color: #194d46; font-weight: 700; }
+.compare-check-choice.picked-right { border-color: var(--analyst); background: #f2eefb; color: #3d2875; font-weight: 700; }
+.proof-counter { display: block; margin-top: 6px; font-size: 12px; font-weight: 800; color: var(--muted); }
+.proof-counter.ok { color: var(--teal-dark); }
 
 @media (max-width: 900px) {
   .tool-shortcuts, .ranked-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .famous-grid, .pro-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .compare-row, .plan-grid { grid-template-columns: 1fr; }
+  .compare-row, .plan-grid, .compare-check-options { grid-template-columns: 1fr; }
 }
 @media (max-width: 680px) {
   .tool-shortcuts, .facet-grid, .cog-grid, .loop-grip-grid, .trait-grid,

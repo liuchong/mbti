@@ -1762,3 +1762,98 @@ fn legacy_growth_checkins_schema_migrates_cleanly() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+// ============================================================================
+// Content Quality & UI Ergonomics Contracts across Web and App
+// ============================================================================
+#[test]
+fn content_polish_and_ui_ergonomics_contracts() {
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = make_temp_dir("ui-polish");
+    let port = start_ephemeral_test_server(dir.clone()).expect("start server");
+
+    // 1. Consumer-facing pages must contain zero developer SQLite jargon
+    for route in [
+        "/",
+        "/history",
+        "/circle",
+        "/test?questions=40",
+        "/compare/INTP/INTJ",
+        "/compatibility/INTP/ENTJ",
+        "/careers",
+        "/types",
+        "/journal",
+    ] {
+        for ua in ["Mozilla/5.0 Desktop", "Mozilla/5.0 MBTIApp/1.0 (Android)"] {
+            let body = http_request(port, "GET", route, None, None, ua).text();
+            assert!(
+                !body.contains("SQLite") && !body.contains("sqlite"),
+                "{route} ({ua}) leaked developer SQLite copy"
+            );
+        }
+    }
+
+    // 2. Web & App assessment pages expose question-jump sheet & auto-advance toggle
+    let web_test =
+        http_request(port, "GET", "/test?questions=40", None, None, "Mozilla/5.0").text();
+    assert!(
+        web_test.contains("id=\"web-qmap-sheet\"") && web_test.contains("id=\"web-auto-next\"")
+    );
+    assert!(web_test.contains("快捷键：数字 1–7"));
+
+    let app_test = http_request(
+        port,
+        "GET",
+        "/test?questions=40",
+        None,
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (iOS)",
+    )
+    .text();
+    assert!(
+        app_test.contains("id=\"qmap-sheet\"") && app_test.contains("id=\"assessment-auto-next\"")
+    );
+    assert!(app_test.contains("window.__mbtiHandleBack"));
+
+    // 3. Compare page exposes interactive self-check buttons & live tally banner
+    let web_cmp = http_request(port, "GET", "/compare/INTP/INTJ", None, None, "Mozilla/5.0").text();
+    assert!(web_cmp.contains("data-check-q=\"0\"") && web_cmp.contains("id=\"web-check-summary\""));
+
+    let app_cmp = http_request(
+        port,
+        "GET",
+        "/compare/INTP/INTJ",
+        None,
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    )
+    .text();
+    assert!(
+        app_cmp.contains("data-check-q=\"0\"") && app_cmp.contains("id=\"native-check-summary\"")
+    );
+
+    // 4. Compatibility swap-perspective link appears for distinct pairs and hides for identical pairs
+    let pair_diff = http_request(
+        port,
+        "GET",
+        "/compatibility/INTP/ENTJ",
+        None,
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    )
+    .text();
+    assert!(pair_diff.contains("/compatibility/ENTJ/INTP"));
+
+    let pair_same = http_request(
+        port,
+        "GET",
+        "/compatibility/INTP/INTP",
+        None,
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    )
+    .text();
+    assert!(!pair_same.contains("互换视角"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

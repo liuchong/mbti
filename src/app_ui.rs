@@ -46,7 +46,7 @@ fn app_start(title: &str) -> String {
         r#"<!doctype html><html lang="zh-CN" class="app-native"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>{}</title><link rel="stylesheet" href="/assets/app-native.css"></head><body>
-<header class="native-topbar"><a href="/" class="native-brand"><img src="/assets/mbti-icon.svg" alt=""><span><b>MBTI</b><small>专业人格探索</small></span></a><a href="/accounts" class="native-account-entry" aria-label="切换用户档案">◎</a></header>"#,
+<header class="native-topbar"><a href="/" class="native-brand"><img src="/assets/mbti-icon.svg" alt=""><span><b>MBTI</b><small>专业人格探索</small></span></a><a href="/accounts" class="native-account-entry" aria-label="切换用户档案">档案</a></header>"#,
         escape_html(title)
     )
 }
@@ -84,7 +84,7 @@ fn app_end() -> &'static str {
   const incomingDirection = Number(sessionStorage.getItem('mbti-native-route-direction') || 0);
   sessionStorage.removeItem('mbti-native-route-direction');
   if (incomingDirection) document.documentElement.classList.add(incomingDirection < 0 ? 'native-enter-back' : 'native-enter-forward');
-  const paneTrail = [];
+  let paneTrail = [];
   const rememberScroll = (pane, index) => sessionStorage.setItem(scrollKey(index), String(Math.round(pane.scrollTop)));
   panes.forEach((pane, index) => {
     let queued = false;
@@ -130,13 +130,50 @@ fn app_end() -> &'static str {
       location.assign('/history');
     }
   }));
-  let startX = 0;
-  document.querySelector('.native-deck')?.addEventListener('pointerdown', event => startX = event.clientX);
-  document.querySelector('.native-deck')?.addEventListener('pointerup', event => {
-    const distance = event.clientX - startX;
-    if (Math.abs(distance) > 64) navigatePane(current + (distance < 0 ? 1 : -1), distance < 0 ? 1 : -1);
+  window.__mbtiHandleBack = () => {
+    const openSheet = document.querySelector('[data-dismiss-on-back]:not([hidden])');
+    if (openSheet) { openSheet.hidden = true; return true; }
+    if (paneTrail.length) { show(paneTrail.pop(), -1); return true; }
+    return false;
+  };
+  const deck = document.querySelector('.native-deck');
+  let startX = 0, startY = 0, startTime = 0, startPointerId = null, ignoreSwipe = true;
+  const isHorizontallyScrollable = node => {
+    let el = node;
+    while (el && el !== deck) {
+      if (el.scrollWidth > el.clientWidth + 6) {
+        const overflow = getComputedStyle(el).overflowX;
+        if (overflow === 'auto' || overflow === 'scroll') return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  };
+  deck?.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || panes.length <= 1) { ignoreSwipe = true; return; }
+    const interactive = event.target.closest('input, textarea, select, button, a, label, .native-svg-wrap, .svg-chart-wrap, .native-chip-scroll, .native-route-tabs, .native-pager, [data-no-swipe]');
+    if (interactive || isHorizontallyScrollable(event.target)) { ignoreSwipe = true; return; }
+    ignoreSwipe = false;
+    startPointerId = event.pointerId;
+    startX = event.clientX;
+    startY = event.clientY;
+    startTime = Date.now();
   });
+  deck?.addEventListener('pointercancel', () => { ignoreSwipe = true; startPointerId = null; });
+  deck?.addEventListener('pointerup', event => {
+    if (ignoreSwipe || event.pointerId !== startPointerId) return;
+    ignoreSwipe = true;
+    startPointerId = null;
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.65 && (Date.now() - startTime) < 700) {
+      const target = current + (dx < 0 ? 1 : -1);
+      if (target >= 0 && target < panes.length) navigatePane(target, dx < 0 ? 1 : -1);
+    }
+  });
+  let leaving = false;
   document.addEventListener('click', event => {
+    if (leaving) { event.preventDefault(); return; }
     const link = event.target.closest('a[href]');
     if (!link || link.target || link.hasAttribute('download')) return;
     const target = new URL(link.href, location.href);
@@ -148,6 +185,7 @@ fn app_end() -> &'static str {
       target.searchParams.has('download')
     ) return;
     event.preventDefault();
+    leaving = true;
     panes.forEach(rememberScroll);
     const currentNav = document.querySelector('.native-tabbar a.active[data-native-nav-index]');
     const targetNav = link.closest('[data-native-nav-index]');
@@ -158,7 +196,25 @@ fn app_end() -> &'static str {
       : 1;
     sessionStorage.setItem('mbti-native-route-direction', String(direction));
     document.documentElement.classList.add(direction < 0 ? 'native-leaving-back' : 'native-leaving-forward');
-    setTimeout(() => location.assign(target.href), 150);
+    setTimeout(() => location.assign(target.href), 60);
+  });
+  document.querySelectorAll('textarea[name="proof_note"]').forEach(ta => {
+    const min = Number(ta.getAttribute('minlength') || 8);
+    const hint = document.createElement('small');
+    hint.className = 'proof-counter';
+    const sync = () => {
+      const len = ta.value.trim().length;
+      if (len >= min) {
+        hint.textContent = `✓ 已输入 ${len} 字（已满足至少 ${min} 字）`;
+        hint.classList.add('ok');
+      } else {
+        hint.textContent = `已输入 ${len} 字，还差 ${min - len} 字（至少 ${min} 字）`;
+        hint.classList.remove('ok');
+      }
+    };
+    ta.after(hint);
+    ta.addEventListener('input', sync);
+    sync();
   });
   addEventListener('pagehide', () => panes.forEach(rememberScroll));
   show(current);
@@ -292,7 +348,7 @@ pub fn render_home_page(
     let continuous_card = snapshot
         .and_then(|value| value.best.as_ref())
         .filter(|best| best.question_count >= CONTINUOUS_BASE_COUNT)
-        .map(|_| r#"<a id="native-continuous-card" class="native-continuous-card" href="/test?continuous=1" hidden><small>CONTINUOUS DISCOVERY</small><strong>∞</strong><div><b>持续探索</b><span>每完成一组新情境，立即更新人格画像。</span><em><strong id="native-continuous-count"></strong> 道已完成 · 题库持续更新中</em></div><i>继续 →</i></a>"#)
+        .map(|_| r#"<a id="native-continuous-card" class="native-continuous-card" href="/test?continuous=1" hidden><small>持续探索</small><strong>∞</strong><div><b>持续探索</b><span>每完成一组新情境，立即更新人格画像。</span><em><strong id="native-continuous-count"></strong> 道已完成 · 题库持续更新中</em></div><i>继续 →</i></a>"#)
         .unwrap_or_default();
 
     let mut body = format!(
@@ -357,9 +413,9 @@ pub fn render_history_page(
     _entitlement: &EntitlementSnapshot,
 ) -> String {
     let mut body = app_heading(
-        "LOCAL REPORT HISTORY",
         "测评记录与趋势",
-        "所有记录保存在本机 SQLite；完成 2 次以上测评将自动呈现四维演变趋势图。",
+        "测评记录与趋势",
+        "所有记录仅保存在你的设备本地；完成 2 次以上测评将自动呈现四维演变趋势图。",
     );
     body.push_str(&format!(
         r#"<a class="native-active-account" href="/accounts"><span>当前档案</span><b>{}</b><i>切换 ›</i></a>"#,
@@ -377,7 +433,7 @@ pub fn render_history_page(
     for item in assessments {
         let profile = profile_for(&item.kind);
         body.push_str(&format!(
-            r#"<a href="/report/{}?pane=0"><span class="native-avatar-thumb">{}<b>{}</b></span><div><b>{} · {}</b><small>{} 题 · 倾向清晰度 {}%</small><time>本机 SQLite 保存 · 点击查看深度报告</time></div><i>→</i></a>"#,
+            r#"<a href="/report/{}?pane=0"><span class="native-avatar-thumb">{}<b>{}</b></span><div><b>{} · {}</b><small>{} 题 · 倾向清晰度 {}%</small><time>已保存在本地 · 点击查看深度报告</time></div><i>→</i></a>"#,
             escape_html(&item.report_id),
             avatar_image(&item.kind, "native-history-avatar"),
             escape_html(&item.kind),
@@ -410,7 +466,7 @@ pub fn render_accounts_page(
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
     let mut body = app_heading(
-        "LOCAL IDENTITIES",
+        "本地档案",
         "用户档案与数据备份",
         "单档案与全量 JSON 备份永久免费；Pro 专业版支持多个工作、生活或伴侣独立档案。",
     );
@@ -486,7 +542,7 @@ pub fn render_accounts_page(
 <script>document.getElementById('app-backup-file')?.addEventListener('change',e=>{{const f=e.target.files?.[0];if(!f)return;const r=new FileReader();r.onload=()=>{{const ta=document.getElementById('app-backup-json');if(ta)ta.value=String(r.result||'');}};r.readAsText(f);}});</script>
 <div class="native-storage-note"><b>当前权益与数据主权</b><p>当前权益：{}。全部数据仅保存在本地设备，导出备份不与任何账号绑定。</p></div>"#,
         app_heading(
-            "DATA SOVEREIGNTY",
+            "备份与迁移",
             "备份与迁移",
             "更换设备或重装前可导出完整 JSON，损坏文件不会破坏已有数据。"
         ),
@@ -509,7 +565,7 @@ pub fn render_types_page() -> String {
     let intro = format!(
         "{}<div class=\"native-avatar-preview\">{}{}{}{}<span><b>16</b> 个原创人格化身</span></div><a class=\"native-primary\" href=\"/test?questions=40&restart=1\">开始测评</a>",
         app_heading(
-            "PERSONALITY ATLAS",
+            "16 型人格图谱",
             "16 种理解世界的方式",
             "类型是观察镜头，不是人生判决。每种人格都有完整的八维阴影、职业战略与六大定制专栏。"
         ),
@@ -519,15 +575,16 @@ pub fn render_types_page() -> String {
         avatar_image("ESFP", ""),
     );
     let mut catalog = app_heading(
-        "TYPE LIBRARY",
+        "人格百科库",
         "选择一种人格",
-        "列表内部可以滚动；进入后按专题与深度栏目切换。",
+        "支持按四大阵营快速筛选；进入后按专题与深度栏目切换。",
     );
-    catalog.push_str("<div class=\"native-type-list\">");
+    catalog.push_str(r#"<div class="native-chip-scroll" id="app-role-filter"><button type="button" class="active" data-role="all">全部 16 型</button><button type="button" data-role="analysts">分析家 NT</button><button type="button" data-role="diplomats">外交家 NF</button><button type="button" data-role="sentinels">守卫者 SJ</button><button type="button" data-role="explorers">探险家 SP</button></div><div class="native-type-list">"#);
     for kind in PERSONALITY_KINDS {
         let profile = profile_for(kind);
         catalog.push_str(&format!(
-            r#"<a href="/type/{kind}"><span class="native-avatar-thumb {}">{}<b>{kind}</b></span><div><b>{}</b><small>{} · {}</small></div><i>→</i></a>"#,
+            r#"<a href="/type/{kind}" data-role="{}"><span class="native-avatar-thumb {}">{}<b>{kind}</b></span><div><b>{}</b><small>{} · {}</small></div><i>→</i></a>"#,
+            profile.role_slug,
             role_class(kind),
             avatar_image(kind, ""),
             escape_html(profile.name),
@@ -535,10 +592,10 @@ pub fn render_types_page() -> String {
             escape_html(profile.role)
         ));
     }
-    catalog.push_str("</div>");
+    catalog.push_str(r#"</div><script>(()=>{const btns=[...document.querySelectorAll('#app-role-filter button')];const cards=[...document.querySelectorAll('.native-type-list > a[data-role]')];btns.forEach(btn=>btn.addEventListener('click',()=>{const r=btn.dataset.role;btns.forEach(b=>b.classList.toggle('active',b===btn));cards.forEach(c=>{c.style.display=(r==='all'||c.dataset.role===r)?'':'none';});}));})();</script>"#);
     let explore = format!(
         "{}<div class=\"native-action-list\"><a href=\"/careers\"><b>84+ 细分职业探索库</b><span>10 大行业岗位说明书、个人适配与避坑预警</span></a><a href=\"/compare\"><b>双型对比与易混辨析</b><span>12 组高频易混类型对照与 5 道情景自检</span></a><a href=\"/compatibility\"><b>256 组深度关系指南</b><span>协调度定级、双向交流剧本与五场景相处</span></a><a href=\"/theory\"><b>理论、N/P 与荣格八维</b><span>理解四维、20 子维度、阴影与 Loop/Grip</span></a></div>",
-        app_heading("EXPLORE", "深入探索工具", "从类型百科直达职业、辨析、关系与理论。")
+        app_heading("探索工具", "深入探索工具", "从类型百科直达职业、辨析、关系与理论。")
     );
     render_page(
         "16 型人格",
@@ -553,7 +610,7 @@ pub fn render_types_page() -> String {
 }
 
 fn type_route_tabs(kind: &str, active: Option<&str>) -> String {
-    let mut html = "<nav class=\"native-route-tabs\">".to_string();
+    let mut html = "<nav class=\"native-route-tabs\"><a href=\"/types\">‹ 图鉴</a>".to_string();
     for (topic, label) in [
         ("", "总览"),
         ("career", "职业"),
@@ -624,7 +681,7 @@ pub fn render_type_page(
                 format!("第{}节", idx + 1),
                 format!(
                     "{}<div class=\"native-reading\"><p>{}</p></div><ul class=\"native-list\">{acts}</ul>",
-                    app_heading("PRACTICAL GUIDE", sec.title, "逐型定制深度解析与可执行动作。"),
+                    app_heading("实操指南", sec.title, "逐型定制深度解析与可执行动作。"),
                     escape_html(sec.analysis)
                 ),
             ));
@@ -640,7 +697,7 @@ pub fn render_type_page(
             ));
         }
     } else {
-        let mut st_html = app_heading("STRENGTHS", "五大深度优势", "自带高能场景与价值贡献。");
+        let mut st_html = app_heading("核心优势", "五大深度优势", "自带高能场景与价值贡献。");
         st_html.push_str("<div class=\"native-reading-list\">");
         for s in profile.strengths {
             st_html.push_str(&format!(
@@ -653,7 +710,7 @@ pub fn render_type_page(
         st_html.push_str("</div>");
         panes.push(AppPane::new("优势", st_html));
 
-        let mut bl_html = app_heading("BLIND SPOTS", "五大盲点与修正", "提前识别压力陷阱并微调。");
+        let mut bl_html = app_heading("盲点修正", "五大盲点与修正", "提前识别压力陷阱并微调。");
         bl_html.push_str("<div class=\"native-reading-list\">");
         for b in profile.blindspots {
             bl_html.push_str(&format!(
@@ -669,7 +726,7 @@ pub fn render_type_page(
         let stack_html = if is_pro {
             format!(
                 "{}<div class=\"native-reading-list\"><article><h2>意识主栈 1–4</h2><p>{}</p></article><article><h2>阴影栈 5–8</h2><p>{}</p><p>{}</p></article><article><h2>Loop：{}</h2><p>{}</p><p><b>诱因：</b>{}</p><ul class=\"native-list\">{}</ul></article><article><h2>Grip：{}</h2><p>{}</p><p><b>诱因：</b>{}</p><ul class=\"native-list\">{}</ul></article></div>",
-                app_heading("JUNGIAN 8 FUNCTIONS", "八维与高压动力学", profile.decision_mechanism),
+                app_heading("荣格八维", "八维与高压动力学", profile.decision_mechanism),
                 escape_html(&profile.functions_conscious.join(" → ")),
                 escape_html(&profile.functions_shadow.join(" → ")),
                 escape_html(profile.shadow_summary),
@@ -685,7 +742,7 @@ pub fn render_type_page(
         } else {
             format!(
                 "{}<div class=\"native-reading-list\"><article><h2>意识主栈 1–4</h2><p>{}</p></article></div>{}",
-                app_heading("JUNGIAN 8 FUNCTIONS", "八维与高压动力学", profile.decision_mechanism),
+                app_heading("荣格八维", "八维与高压动力学", profile.decision_mechanism),
                 escape_html(&profile.functions_conscious.join(" → ")),
                 native_pro_lock(
                     FeatureGate::FacetsAndCognitive,
@@ -698,7 +755,7 @@ pub fn render_type_page(
 
         let rec_jobs = recommended_careers_for(kind);
         let cp = career_profile_for(kind);
-        let mut career_html = app_heading("CAREER", "职业战略与推荐岗位", cp.mission_statement);
+        let mut career_html = app_heading("职业定位", "职业战略与推荐岗位", cp.mission_statement);
         career_html.push_str("<div class=\"native-action-list\">");
         for j in rec_jobs {
             career_html.push_str(&format!(
@@ -742,7 +799,7 @@ pub fn render_type_page(
         panes.push(AppPane::new("职业", career_html));
 
         let mut famous_html = app_heading(
-            "FIGURES",
+            "代表人物",
             "代表人物解构",
             "仅作风格理解参考，不代表官方认证。",
         );
@@ -758,7 +815,7 @@ pub fn render_type_page(
         famous_html.push_str("</div>");
         panes.push(AppPane::new("人物", famous_html));
 
-        let mut domains = app_heading("LIFE DOMAINS", "六大定制专栏", "全部 6 域逐型精写。");
+        let mut domains = app_heading("专题领域", "六大定制专栏", "全部 6 域逐型精写。");
         domains.push_str("<div class=\"native-action-list\">");
         for d in TopicDomain::ALL {
             domains.push_str(&format!(
@@ -772,7 +829,7 @@ pub fn render_type_page(
         panes.push(AppPane::new("专题", domains));
 
         let mut rel_html = app_heading(
-            "RELATIONSHIPS",
+            "关系图谱",
             "16 型分层关系榜",
             "点击任意类型查看双向交流与五场景相处。",
         );
@@ -817,10 +874,32 @@ pub fn render_careers_page(
         .and_then(|s| s.best.as_ref())
         .map(|b| b.kind.as_str());
     let mut body = app_heading(
-        "CAREER EXPLORER",
+        "细分职业探索",
         &format!("{} 个细分职业库", all_careers().len()),
         "按行业、人格或关键词检索真实岗位说明书与个人适配度。",
     );
+    let active_cat = category.unwrap_or("all");
+    let kind_q = kind
+        .filter(|s| !s.trim().is_empty())
+        .map(|k| format!("&kind={}", encode_query_component(k)))
+        .unwrap_or_default();
+    let search_q = query
+        .filter(|s| !s.trim().is_empty())
+        .map(|q| format!("&q={}", encode_query_component(q)))
+        .unwrap_or_default();
+    body.push_str(&format!(
+        r#"<div class="native-chip-scroll" aria-label="行业快捷筛选"><a class="{}" href="/careers?category=all{kind_q}{search_q}">全部行业</a>"#,
+        if active_cat == "all" || active_cat.is_empty() { "active" } else { "" }
+    ));
+    for cat in CAREER_CATEGORIES {
+        body.push_str(&format!(
+            r#"<a class="{}" href="/careers?category={}{kind_q}{search_q}">{}</a>"#,
+            if active_cat == cat.slug { "active" } else { "" },
+            cat.slug,
+            cat.label
+        ));
+    }
+    body.push_str("</div>");
     body.push_str(r#"<form class="native-filter-form" method="get" action="/careers"><div class="native-filter-row"><select name="category"><option value="all">全部行业</option>"#);
     for cat in CAREER_CATEGORIES {
         let sel = if category == Some(cat.slug) {
@@ -851,6 +930,9 @@ pub fn render_careers_page(
         body.push_str(&format!(
             r#"<div class="native-notice">当前已测人格：{uk} · <a href="/careers?kind={uk}" style="text-decoration:underline">只看 {uk} 适配</a></div>"#
         ));
+    }
+    if entries.is_empty() {
+        body.push_str(r#"<div class="native-notice warn">当前筛选条件下暂无匹配职业，请清空关键词或切回全部行业。<div style="margin-top:8px"><a class="native-secondary" href="/careers">重置筛选</a></div></div>"#);
     }
     body.push_str("<div class=\"native-action-list\">");
     for entry in entries {
@@ -936,12 +1018,12 @@ pub fn render_compatibility_landing(snapshot: Option<&AccountSnapshot>) -> Strin
     let method = format!(
         "{}<div class=\"native-visual relation\"><b>256</b><span>组荣格深度关系指南</span></div>",
         app_heading(
-            "RELATIONSHIP ATLAS",
+            "256 组关系图谱",
             "看清协调与碰撞根因",
             "涵盖 5 档协调定级、A→B 与 B→A 双向沟通手册、误解翻译、职场配合与五场景法则。"
         )
     );
-    let mut builder = app_heading("START", "选择两种人格", "生成完整的双向交流与配合手册。");
+    let mut builder = app_heading("自由配对", "选择两种人格", "生成完整的双向交流与配合手册。");
     builder.push_str("<form id=\"native-pair-form\" class=\"native-pair-form\"><label>我的类型<select id=\"native-pair-left\">");
     for kind in PERSONALITY_KINDS {
         builder.push_str(&format!(
@@ -965,7 +1047,7 @@ pub fn render_compatibility_landing(snapshot: Option<&AccountSnapshot>) -> Strin
     builder.push_str("</select></label><button class=\"native-primary\" type=\"submit\">生成关系指南</button></form><script>document.getElementById('native-pair-form').addEventListener('submit',event=>{event.preventDefault();location.href='/compatibility/'+document.getElementById('native-pair-left').value+'/'+document.getElementById('native-pair-right').value})</script>");
 
     let mut featured = app_heading(
-        "POPULAR PAIRS",
+        "高频组合",
         "典型差异与高分组合",
         "快速体验荣格型间动力学分析。",
     );
@@ -986,7 +1068,7 @@ pub fn render_compatibility_landing(snapshot: Option<&AccountSnapshot>) -> Strin
 
     let tools = format!(
         "{}<div class=\"native-action-list\"><a href=\"/circle\"><b>亲友 / 同事关系簿</b><span>保存伴侣、朋友、上级与同事类型，速查沟通重点</span></a><a href=\"/team\"><b>2–8 人团队动力学分析仪</b><span>四维比例、八维盲区预警与队内张力对</span></a><a href=\"/compare\"><b>双型并排对比器</b><span>快速区分易混人格的底层功能差异</span></a></div>",
-        app_heading("SOCIAL TOOLS", "关系簿与团队分析", "把 256 组关系引擎直接用到真实圈子和项目组。")
+        app_heading("关系工具", "关系簿与团队分析", "把 256 组关系引擎直接用到真实圈子和项目组。")
     );
 
     render_page(
@@ -1012,9 +1094,14 @@ pub fn render_compatibility_page(
     let lp = profile_for(left);
     let rp = profile_for(right);
 
+    let swap_chip = if left != right {
+        format!(r#"<a href="/compatibility/{right}/{left}">⇄ 互换视角（{right} × {left}）</a>"#)
+    } else {
+        String::new()
+    };
     let overview = format!(
-        "{}<div class=\"native-pair-hero\"><div>{}<b>{left}</b><span>{}</span></div><strong>{}</strong><div>{}<b>{right}</b><span>{}</span></div></div><p style=\"margin:10px 0\"><span class=\"native-badge {}\">{}</span> <span class=\"native-badge\">{}</span></p><p class=\"native-lead\">{}</p><div class=\"native-quote-box\">{}</div><div class=\"native-chip-row\"><a href=\"/compatibility/{right}/{left}\">⇄ 切到 {right} → {left}</a><a href=\"/compare/{left}/{right}\">并排对比</a></div>",
-        app_heading("INTERTYPE DYNAMICS", &format!("{left} × {right}"), pair.harmony_tier.verdict()),
+        "{}<div class=\"native-pair-hero\"><div>{}<b>{left}</b><span>{}</span></div><strong>{}</strong><div>{}<b>{right}</b><span>{}</span></div></div><p style=\"margin:10px 0\"><span class=\"native-badge {}\">{}</span> <span class=\"native-badge\">{}</span></p><p class=\"native-lead\">{}</p><div class=\"native-quote-box\">{}</div><div class=\"native-chip-row\">{swap_chip}<a href=\"/compare/{left}/{right}\">并排对比</a></div>",
+        app_heading("型间动力学", &format!("{left} × {right}"), pair.harmony_tier.verdict()),
         avatar_image(left, "native-pair-avatar"),
         escape_html(lp.name),
         pair.scores.overall,
@@ -1028,7 +1115,7 @@ pub fn render_compatibility_page(
     );
 
     let mut metrics = app_heading(
-        "FIVE SIGNALS",
+        "五维协调信号",
         "五项指标与协调/摩擦根因",
         "总分对称可解释，直指双方为何顺畅与为何踩雷。",
     );
@@ -1058,7 +1145,7 @@ pub fn render_compatibility_page(
 
     let (comm_pane, collab_pane, scenarios_pane, repair_pane) = if is_pro {
         let mut comm = app_heading(
-            "BIDIRECTIONAL",
+            "双向沟通",
             "双向交流与误解翻译",
             "精确区分 A→B 与 B→A 说话重点。",
         );
@@ -1083,7 +1170,7 @@ pub fn render_compatibility_page(
 
         let collab = format!(
             "{}<div id=\"pair-collab\" class=\"native-reading-list\"><article><h2>最佳分工</h2><p>{}</p></article><article><h2>会议与同步纪律</h2><p>{}</p></article><article><h2>上下级配合</h2><p>{}</p></article><article><h2>同事与合伙边界</h2><p>{}</p></article></div>",
-            app_heading("COLLABORATION", "职场与任务配合", "清晰界定破局、落地与拍板权。"),
+            app_heading("职场协同", "职场与任务配合", "清晰界定破局、落地与拍板权。"),
             escape_html(&pair.collaboration_guide.division_of_labor),
             escape_html(&pair.collaboration_guide.meeting_rules),
             escape_html(&pair.collaboration_guide.left_boss_right_report),
@@ -1091,7 +1178,7 @@ pub fn render_compatibility_page(
         );
 
         let mut scen = app_heading(
-            "5 SCENARIOS",
+            "五大场景",
             "五大场景相处法则",
             "爱情、朋友、同事、共学、共同生活各自独立拆解。",
         );
@@ -1110,7 +1197,7 @@ pub fn render_compatibility_page(
 
         let repair = format!(
             "{}<div id=\"pair-repair\" class=\"native-reading-list\"><article><h2>四步冲突修复协议</h2><ul class=\"native-list\">{}</ul></article><article><h2>三大冲突导火索</h2><ul class=\"native-list\">{}</ul></article><article><h2>{left} 先做第一步</h2><p>{}</p></article><article><h2>{right} 先做第一步</h2><p>{}</p></article></div>",
-            app_heading("REPAIR SCRIPT", "专属冲突修复脚本", "先降温复述，再翻译底层需要。"),
+            app_heading("修复脚本", "专属冲突修复脚本", "先降温复述，再翻译底层需要。"),
             pair.repair_protocol.iter().map(|s| format!("<li>{}</li>", escape_html(s))).collect::<String>(),
             pair.conflict_triggers.iter().map(|s| format!("<li>{}</li>", escape_html(s))).collect::<String>(),
             escape_html(&pair.left_first_step),
@@ -1147,7 +1234,7 @@ pub fn render_compare_page(left: Option<&str>, right: Option<&str>) -> String {
     let r = right.unwrap_or("INTJ");
     let cmp = compare_types(l, r);
 
-    let mut diff_body = app_heading("COMPARE", &format!("{l} vs {r}"), &cmp.headline);
+    let mut diff_body = app_heading("双型对比", &format!("{l} vs {r}"), &cmp.headline);
     diff_body.push_str(r#"<form class="native-filter-form" method="get" action="/compare"><div class="native-filter-row"><select name="left">"#);
     for k in PERSONALITY_KINDS {
         let sel = if k == l { " selected" } else { "" };
@@ -1170,23 +1257,27 @@ pub fn render_compare_page(left: Option<&str>, right: Option<&str>) -> String {
     diff_body.push_str("</div>");
 
     let mut check_body = app_heading(
-        "SELF-CHECK",
+        "情景自检",
         "5 道情景辨别自检",
-        "看哪一边的本能反应更像真实日常中的你。",
+        "点击每题更像真实自己的选项，实时统计偏向。",
     );
-    check_body.push_str("<div class=\"native-reading-list\">");
-    for c in &cmp.self_checks {
+    check_body.push_str(&format!(
+        r#"<div id="native-check-summary" class="native-check-summary">点击下方每道情境卡，实时对比自己更接近 {l} 还是 {r}。</div>"#
+    ));
+    for (idx, c) in cmp.self_checks.iter().enumerate() {
         check_body.push_str(&format!(
-            "<article><h2>{}</h2><p>{}</p><p style=\"margin-top:6px\">{}</p></article>",
+            r#"<div class="native-check-card"><h3>{}</h3><div class="native-check-options"><button type="button" class="native-check-choice" data-check-q="{idx}" data-side="left">{}</button><button type="button" class="native-check-choice" data-check-q="{idx}" data-side="right">{}</button></div></div>"#,
             escape_html(c.scene),
             escape_html(&c.left_signal),
             escape_html(&c.right_signal)
         ));
     }
-    check_body.push_str("</div>");
+    check_body.push_str(&format!(
+        r#"<div class="native-chip-row" style="margin-top:14px"><a href="/type/{l}">查看 {l} 完整百科</a><a href="/type/{r}">查看 {r} 完整百科</a></div><script>(()=>{{const picks=new Map();const summary=document.getElementById('native-check-summary');const btns=[...document.querySelectorAll('.native-check-choice[data-check-q]')];const render=()=>{{let lc=0,rc=0;picks.forEach(v=>{{if(v==='left')lc++;else rc++;}});const n=picks.size;if(!n)return;const verdict=lc===rc?'两型接近，建议点开双方「八维与高压表现」再核对':(lc>rc?'当前更偏向 {l}':'当前更偏向 {r}');summary.textContent=`已完成 ${{n}}/5 题自检（{l} ${{lc}} 票 vs {r} ${{rc}} 票）· ${{verdict}}`;}};btns.forEach(btn=>btn.addEventListener('click',()=>{{const q=btn.dataset.checkQ;const side=btn.dataset.side;picks.set(q,side);btns.filter(b=>b.dataset.checkQ===q).forEach(b=>{{b.classList.toggle('picked-left',b===btn&&side==='left');b.classList.toggle('picked-right',b===btn&&side==='right');}});render();}}));}})();</script>"#
+    ));
 
     let mut presets_body = app_heading(
-        "12 PRESETS",
+        "高频易混组合",
         "12 组高频易混类型",
         "一键切换查看最常混淆的邻近人格差异。",
     );
@@ -1229,7 +1320,7 @@ pub fn render_circle_page(
         .unwrap_or_default();
 
     let mut list_body = app_heading(
-        "RELATIONSHIP CIRCLE",
+        "亲友关系簿",
         &format!("我的关系簿（{} 人）", contacts.len()),
         &if entitlement.tier == PlanTier::Free {
             format!("基于当前已测人格 {my_kind} 实时速查协调度；免费体验版最多保存 2 位。")
@@ -1279,11 +1370,7 @@ pub fn render_circle_page(
         list_body.push_str("</div>");
     }
 
-    let mut add_body = app_heading(
-        "ADD CONTACT",
-        "添加联系人",
-        "记录身边人的 MBTI 类型与备注。",
-    );
+    let mut add_body = app_heading("新增联系人", "添加联系人", "记录身边人的 MBTI 类型与备注。");
     add_body.push_str(r#"<form class="native-filter-form" method="post" action="/circle/add">
   <input name="name" maxlength="24" required placeholder="姓名或昵称">
   <div class="native-filter-row">
@@ -1295,14 +1382,14 @@ pub fn render_circle_page(
     add_body.push_str(
         r#"</select></div>
   <input name="note" maxlength="120" placeholder="相处备注（可选）">
-  <button class="native-primary" type="submit">保存到本机 SQLite</button>
+  <button class="native-primary" type="submit">保存到关系簿</button>
 </form>"#,
     );
 
     render_page(
         "亲友关系簿",
         "compatibility",
-        Some(r#"<div class="native-history-bar"><a href="/compatibility">‹ 关系</a><span>SQLite 关系簿</span></div>"#.to_string()),
+        Some(r#"<div class="native-history-bar"><a href="/compatibility">‹ 关系</a><span>本地关系簿</span></div>"#.to_string()),
         vec![AppPane::new("联系人", list_body), AppPane::new("添加", add_body)],
     )
 }
@@ -1373,7 +1460,7 @@ pub fn render_team_page(
     };
 
     let mut diag_body = app_heading(
-        "TEAM DYNAMICS",
+        "团队动力学",
         &format!("团队诊断（{} 人）", active_members.len()),
         "实时分析四维比例、八维覆盖、盲区预警与分工建议。",
     );
@@ -1444,7 +1531,7 @@ pub fn render_team_page(
     }
 
     let mut form_body = app_heading(
-        "CONFIGURE TEAM",
+        "成员配置",
         "配置 2–8 人成员",
         "手工选型或从关系簿一键带入。",
     );
@@ -1634,7 +1721,7 @@ pub fn render_journal_page(
         let notes_locked = format!(
             "{}{}",
             app_heading(
-                "OBSERVATION JOURNAL",
+                "观察日记",
                 "自我观察日记",
                 "记录高能充能或明显消耗的场景，沉淀个人使用说明书。"
             ),
@@ -1759,7 +1846,7 @@ pub fn render_journal_page(
     }
 
     let mut notes_body = app_heading(
-        "OBSERVATION JOURNAL",
+        "观察日记",
         "自我观察日记",
         "记录高能充能或明显消耗的场景，沉淀个人使用说明书。",
     );
@@ -1827,11 +1914,11 @@ pub fn render_services_page(
   <a href=\"/privacy\"><b>隐私政策与科学边界</b><span>离线数据主权、心理测量说明与开源字体许可</span></a>
   <a href=\"/terms\"><b>服务条款与自动续费说明</b><span>购买授权、订阅续期与退款规则</span></a>
 </div>",
-        app_heading("GROWTH STUDIO", "成长工具箱与咨询", "把人格洞察转化为可验证的日常行动。"),
+        app_heading("成长工具", "成长工具箱与咨询", "把人格洞察转化为可验证的日常行动。"),
         entitlement.tier.label()
     );
     let mut domains_body = app_heading(
-        "PERSONAL TOPICS",
+        "定制专栏",
         &format!("{my_kind} 六大定制专栏"),
         "基于当前已测人格一键直达 6 节实操指南。",
     );
@@ -1874,7 +1961,7 @@ pub fn render_theory_page() -> String {
         "说明",
         format!(
             "{}<div class=\"native-reading\"><p>MBTI、20 项子维度与荣格八维用于提出自我观察与沟通假设，不构成临床诊断、招聘硬筛或命运判决。</p></div>",
-            app_heading("HOW TO READ", "四维与荣格八维说明", "偏好没有高低之分，成熟在于扩大行为弹性。")
+            app_heading("阅读说明", "四维与荣格八维说明", "偏好没有高低之分，成熟在于扩大行为弹性。")
         ),
     )];
     for (label, title, body) in [
@@ -1903,7 +1990,7 @@ pub fn render_theory_page() -> String {
             label,
             format!(
                 "{}<div class=\"native-reading\"><p>{body}</p></div>",
-                app_heading("DIMENSION", title, "四维偏好之一")
+                app_heading("四维偏好", title, "四维偏好之一")
             ),
         ));
     }
@@ -1911,18 +1998,18 @@ pub fn render_theory_page() -> String {
         "N 与 P",
         format!(
             "{}<div class=\"native-reading-list\"><article><h2>直觉 N 是信息镜头</h2><p>回答「你首先注意什么」：模式、隐喻、联系与趋势。</p></article><article><h2>知觉 P 是行动节奏</h2><p>回答「你如何组织安排」：开放、灵活、保留选择。</p></article><article><h2>一句话记住</h2><p>N 是望远镜，P 是方向盘；NJ 既有直觉又善规划，SP 既务实又爱应变。</p></article></div>",
-            app_heading("MOST CONFUSED", "直觉 N 与知觉 P", "最常混淆的两个字母")
+            app_heading("常见混淆", "直觉 N 与知觉 P", "最常混淆的两个字母")
         ),
     ));
     panes.push(AppPane::new(
         "八维阴影",
         format!(
             "{}<div class=\"native-reading-list\"><article><h2>意识主栈（1–4 位）</h2><p>1 主导功能（天然高能）、2 辅助功能（平衡校准）、3 第三功能（中后期舒展）、4 劣势功能（压力薄弱区与成长杠杆）。</p></article><article><h2>阴影栈（5–8 位）</h2><p>5 对立面、6 批评父母、7 盲点/骗子、8 魔鬼功能，常在过度防御或极端透支时以无意识方式浮现。</p></article><article><h2>Loop 内耗循环</h2><p>高压下跳过健康的第 2 辅助功能，陷入 1-3 封闭自证循环；破局关键是主动重启第 2 辅助功能。</p></article><article><h2>Grip 高压抓握</h2><p>长期超载耗尽主栈能量后，第 4 劣势功能反常接管行为，需先降低外界刺激与身体降温。</p></article></div>",
-            app_heading("JUNGIAN 8 FUNCTIONS", "荣格八维、阴影与脱困", "理解深层认知动力学")
+            app_heading("荣格八维", "荣格八维、阴影与脱困", "理解深层认知动力学")
         ),
     ));
     let mut facets_theory = app_heading(
-        "20 FACETS",
+        "20 项子维度",
         "20 项行为子维度说明",
         "每个主维度拆分为 5 项日常行为侧面，解释同类型内部差异与反偏好特征。",
     );
@@ -1971,7 +2058,7 @@ pub fn render_pro_page(
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
     let next_target = next_path.unwrap_or("/pro");
-    let mut body = app_heading("MBTI PRO", "Pro 专业版权益中心", &entitlement.source);
+    let mut body = app_heading("Pro 会员权益", "Pro 专业版权益中心", &entitlement.source);
 
     if let Some(code) = notice {
         let (is_warn, msg) = match code {
@@ -2172,7 +2259,7 @@ pub fn render_pro_gate_page(
     let body = format!(
         "{}{}",
         app_heading(
-            "PRO FEATURE",
+            "Pro 专享",
             gate.title(),
             &format!("当前视角：{}", entitlement.tier.label())
         ),
@@ -2196,7 +2283,7 @@ pub fn render_privacy_page(support_email: Option<&str>) -> String {
   <article><h2>2. 心理测量科学边界</h2><p>本应用用于自我觉察、职业探索与沟通参考，不构成临床心理诊断、医疗意见、法律或财务建议，亦不得作为招聘淘汰唯一标准。</p></article>
   <article><h2>3. 开源字体与售后联系</h2><p>导出文档内嵌基于 SIL OFL 1.1 的 Noto Sans SC 裁剪中文字体子集。隐私与售后支持：{}</p></article>
 </div><a class=\"native-secondary\" style=\"width:100%;margin-top:10px\" href=\"/terms\">查看服务条款与自动续费说明 →</a>",
-        app_heading("PRIVACY & COMPLIANCE", "隐私政策与科学边界", "公开分发透明合规声明"),
+        app_heading("隐私与边界", "隐私政策与科学边界", "公开分发透明合规声明"),
         escape_html(contact)
     );
     render_page(
@@ -2217,7 +2304,7 @@ pub fn render_terms_page(support_email: Option<&str>) -> String {
   <article><h2>2. 自动续费与取消</h2><p>年度订阅将在当前计费周期届满前 24 小时内自动续费一年，你可随时在 Apple ID 或 Google Play 订阅管理页提前至少 24 小时取消。到期后不删任何已有记录。</p></article>
   <article><h2>3. 退款政策与联系支持</h2><p>商店订单退款遵循 Apple App Store / Google Play 官方规则；退款撤销后对应 Pro 权益同步失效。联系支持：{}</p></article>
 </div><a class=\"native-secondary\" style=\"width:100%;margin-top:10px\" href=\"/pro\">返回 Pro 权益中心 →</a>",
-        app_heading("TERMS OF SERVICE", "服务条款与自动续费规则", "请在使用及购买前仔细阅读"),
+        app_heading("服务条款", "服务条款与自动续费规则", "请在使用及购买前仔细阅读"),
         escape_html(contact)
     );
     render_page(
@@ -2276,7 +2363,7 @@ pub fn render_report_page(
     // Dimension explanation pane sits at index 11
     let mut overview = format!(
         "{}<div class=\"native-result-hero {}\">{}<div><small>{} · 稳态 {}%</small><strong>{}</strong><b>{}</b><span>{}</span></div><button class=\"native-confidence\" type=\"button\" data-native-open=\"1\" aria-label=\"查看置信度和深度解释\"><b>{}%</b><small>子维</small></button></div><p class=\"native-avatar-story\">{}</p><p class=\"native-lead\">{}</p>",
-        app_heading("YOUR PERSONALITY", "你的人格画像", "结果用于自我觉察与沟通参考，不构成临床诊断。"),
+        app_heading("人格画像", "你的人格画像", "结果用于自我觉察与沟通参考，不构成临床诊断。"),
         role_class(&result.kind),
         avatar_image(&result.kind, "native-result-avatar"),
         escape_html(profile.avatar_name),
@@ -2290,7 +2377,7 @@ pub fn render_report_page(
     );
     if report_id.is_some() {
         overview.push_str(
-            r#"<div class="native-saved-note"><span>✓ 已保存到当前用户档案的 SQLite 数据库</span><a href="/history">查看测评记录 →</a></div>"#,
+            r#"<div class="native-saved-note"><span>✓ 已保存到当前用户档案</span><a href="/history">查看测评记录 →</a></div>"#,
         );
     }
     overview.push_str("<div class=\"native-dimension-list\">");
@@ -2389,11 +2476,7 @@ pub fn render_report_page(
 
     // Pane 2: Jungian 8 Cognitive Functions
     let cognitive_pane = if is_pro {
-        let mut s = app_heading(
-            "JUNGIAN 8 FUNCTIONS",
-            "荣格八维与阴影栈",
-            profile.shadow_summary,
-        );
+        let mut s = app_heading("荣格八维", "荣格八维与阴影栈", profile.shadow_summary);
         s.push_str(&format!(
             "<div class=\"native-svg-wrap\">{}</div><div class=\"native-reading-list\">",
             render_cognitive_svg(&result.cognitive_scores)
@@ -2420,7 +2503,7 @@ pub fn render_report_page(
     let loop_grip_pane = if is_pro {
         format!(
             "{}<div class=\"native-reading-list\"><article><h2>内耗循环：{}</h2><p>{}</p><p><b>诱因：</b>{}</p><ul class=\"native-list\">{}</ul></article><article><h2>高压抓握：{}</h2><p>{}</p><p><b>诱因：</b>{}</p><ul class=\"native-list\">{}</ul></article></div>",
-            app_heading("STRESS DYNAMICS", "Loop 与 Grip 脱困", "识别压力前兆并按步骤复位。"),
+            app_heading("压力与复原", "Loop 与 Grip 脱困", "识别压力前兆并按步骤复位。"),
             escape_html(profile.loop_pattern.name),
             escape_html(profile.loop_pattern.symptoms),
             escape_html(profile.loop_pattern.triggers),
@@ -2438,7 +2521,7 @@ pub fn render_report_page(
     };
 
     // Pane 4: Strengths
-    let mut strengths_pane = app_heading("STRENGTHS", "五大深度优势", profile.inner_motivation);
+    let mut strengths_pane = app_heading("核心优势", "五大深度优势", profile.inner_motivation);
     strengths_pane.push_str("<div class=\"native-reading-list\">");
     for s in profile.strengths {
         strengths_pane.push_str(&format!(
@@ -2451,11 +2534,8 @@ pub fn render_report_page(
     strengths_pane.push_str("</div>");
 
     // Pane 5: Blindspots
-    let mut blindspots_pane = app_heading(
-        "BLIND SPOTS",
-        "五大盲点与修正",
-        "提前识别优势过载与高压代价。",
-    );
+    let mut blindspots_pane =
+        app_heading("盲点修正", "五大盲点与修正", "提前识别优势过载与高压代价。");
     blindspots_pane.push_str("<div class=\"native-reading-list\">");
     for b in profile.blindspots {
         blindspots_pane.push_str(&format!(
@@ -2468,11 +2548,7 @@ pub fn render_report_page(
     blindspots_pane.push_str("</div>");
 
     // Pane 6: Career
-    let mut career_pane = app_heading(
-        "CAREER STRATEGY",
-        "职业规划与避坑",
-        career_prof.mission_statement,
-    );
+    let mut career_pane = app_heading("职业战略", "职业规划与避坑", career_prof.mission_statement);
     career_pane.push_str("<div class=\"native-action-list\">");
     for j in rec_jobs {
         career_pane.push_str(&format!(
@@ -2525,7 +2601,7 @@ pub fn render_report_page(
     }
 
     // Pane 7: Famous
-    let mut famous_pane = app_heading("EXAMPLES", "代表人物解构", "仅作风格参考，不代表官方认证。");
+    let mut famous_pane = app_heading("代表人物", "代表人物解构", "仅作风格参考，不代表官方认证。");
     famous_pane.push_str("<div class=\"native-reading-list\">");
     for f in profile.famous_figures {
         famous_pane.push_str(&format!(
@@ -2539,7 +2615,7 @@ pub fn render_report_page(
 
     // Pane 8: Relationships
     let mut rel_pane = app_heading(
-        "RELATIONSHIPS",
+        "关系图谱",
         "16 型分层关系榜",
         "点击任意类型查看双向交流、配合与五场景相处。",
     );
@@ -2564,7 +2640,7 @@ pub fn render_report_page(
 
     // Pane 9: Growth & 6 Topics
     let mut growth_pane = app_heading(
-        "GROWTH & TOPICS",
+        "成长指南",
         "六大专栏与 90 天成长计划",
         "按周解锁、记录真实完成凭证，联动本地观察日记。",
     );
@@ -2588,7 +2664,7 @@ pub fn render_report_page(
         if is_pro {
             format!(
                 "{}<img src=\"/report/{id}/card.svg\" alt=\"{} 人格名片\" style=\"width:100%;border-radius:12px;border:1px solid var(--line)\"><a class=\"native-primary\" href=\"/report/{id}/card.svg?download=1\" download>下载 / 分享高清名片 SVG</a>",
-                app_heading("SHARE CARD", "高清人格名片海报", "1080×1920 自包含 SVG，内嵌原创动物化身。"),
+                app_heading("名片海报", "高清人格名片海报", "1080×1920 自包含 SVG，内嵌原创动物化身。"),
                 result.kind
             )
         } else {
@@ -2600,7 +2676,7 @@ pub fn render_report_page(
         }
     } else {
         app_heading(
-            "SHARE CARD",
+            "名片海报",
             "名片预览",
             "保存报告后可一键生成 1080×1920 高清人格名片。",
         )
@@ -2609,7 +2685,7 @@ pub fn render_report_page(
     // Pane 11: Dimensions explanation
     let mut dimensions_pane = format!(
         "{}<p class=\"native-note\">点击结果页中的任意指标会直接定位到对应解释。百分比反映相对分布，不是能力高低评分。</p><div class=\"native-reading-list native-dimension-explanations\">",
-        app_heading("FOUR DIMENSIONS", "四个维度分别是什么意思", "每一端都是偏好，不是优点与缺点。")
+        app_heading("四维释义", "四个维度分别是什么意思", "每一端都是偏好，不是优点与缺点。")
     );
     for dimension in result.dimensions {
         let (focus_id, title, left_copy, right_copy) =
@@ -2694,7 +2770,7 @@ fn render_test_session(
     };
     let mut html = format!(
         r#"<!doctype html><html lang="zh-CN" class="app-native"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>MBTI 测评</title><link rel="stylesheet" href="/assets/app-native.css"></head><body class="native-assessment">
-<header class="assessment-top"><a href="/" aria-label="退出测评">←</a><div><small id="assessment-stage-kicker">{stage_kicker}</small><b id="assessment-stage-name">{stage_name}</b></div><strong><span><i id="assessment-current">1</i> / {}</span><small id="assessment-percent">0%</small></strong></header>
+<header class="assessment-top"><a href="/" aria-label="退出测评">←</a><div><small id="assessment-stage-kicker">{stage_kicker}</small><b id="assessment-stage-name">{stage_name}</b></div><button id="assessment-counter-btn" class="assessment-counter-btn" type="button" aria-label="打开题号速览"><span><i id="assessment-current">1</i> / {} ▾</span><small id="assessment-percent">0%</small></button></header>
 <div class="assessment-progress"><span id="assessment-progress-bar"></span></div><div class="native-assessment-memory" id="native-assessment-memory" hidden></div>
 <form id="native-test" class="assessment-form" method="post" action="{form_action}" data-count="{question_count}">{hidden_mode}"#,
         questions.len(),
@@ -2720,7 +2796,8 @@ fn render_test_session(
             render_scale(question)
         ));
     }
-    html.push_str(&r#"<footer class="assessment-actions"><button id="assessment-previous" type="button">上一题</button><p id="assessment-status">选择最接近长期自然状态的答案</p><button id="assessment-next" class="primary" type="button">下一题</button><button id="assessment-submit" class="primary" type="submit" hidden>生成报告</button></footer></form>
+    html.push_str(&r#"<div class="assessment-bottom"><div class="native-scale-active-label"><span id="assessment-selected-label">请选择偏向程度</span><label class="assessment-auto-toggle"><input id="assessment-auto-next" type="checkbox" checked> 自动下一题</label></div><footer class="assessment-actions"><button id="assessment-previous" type="button">上一题</button><p id="assessment-status">选择最接近长期自然状态的答案</p><button id="assessment-next" class="primary" type="button">下一题</button><button id="assessment-submit" class="primary" type="submit" hidden>生成报告</button></footer></div></form>
+<div id="qmap-sheet" class="qmap-sheet" data-dismiss-on-back="1" hidden><div class="qmap-card"><div class="qmap-head"><b>题号速览</b><div style="display:flex;gap:6px"><button id="qmap-first-missing" type="button">跳至首道未答</button><button id="qmap-close" type="button">关闭</button></div></div><div id="qmap-grid" class="qmap-grid"></div></div></div>
 <script>
 (() => {
   const form = document.getElementById('native-test');
@@ -2728,12 +2805,19 @@ fn render_test_session(
   const previous = document.getElementById('assessment-previous');
   const next = document.getElementById('assessment-next');
   const submit = document.getElementById('assessment-submit');
+  const counterBtn = document.getElementById('assessment-counter-btn');
   const currentLabel = document.getElementById('assessment-current');
   const percentLabel = document.getElementById('assessment-percent');
   const progress = document.getElementById('assessment-progress-bar');
   const stageName = document.getElementById('assessment-stage-name');
   const stageKicker = document.getElementById('assessment-stage-kicker');
   const status = document.getElementById('assessment-status');
+  const selectedLabel = document.getElementById('assessment-selected-label');
+  const autoNextCheckbox = document.getElementById('assessment-auto-next');
+  const qmapSheet = document.getElementById('qmap-sheet');
+  const qmapGrid = document.getElementById('qmap-grid');
+  const qmapClose = document.getElementById('qmap-close');
+  const qmapFirstMissing = document.getElementById('qmap-first-missing');
   const memoryNote = document.getElementById('native-assessment-memory');
   const continuous = __CONTINUOUS__;
   const profile = __PROFILE__;
@@ -2743,6 +2827,13 @@ fn render_test_session(
   if (freshStart) {
     requestUrl.searchParams.delete('restart');
     history.replaceState(null, '', requestUrl.pathname + requestUrl.search + requestUrl.hash);
+  }
+  const savedAuto = localStorage.getItem('mbti-auto-advance');
+  if (autoNextCheckbox) {
+    if (savedAuto !== null) autoNextCheckbox.checked = savedAuto !== '0';
+    autoNextCheckbox.addEventListener('change', () => {
+      localStorage.setItem('mbti-auto-advance', autoNextCheckbox.checked ? '1' : '0');
+    });
   }
   const saved = freshStart ? {} : serverDraft;
   const inheritedAnswers = freshStart || continuous ? {} : (profile.answers || {});
@@ -2774,7 +2865,7 @@ fn render_test_session(
     submit.textContent = '更新画像';
   }
   const answers = () => Object.fromEntries([...form.querySelectorAll('input:checked')].map(input => [input.name, input.value]));
-  const selected = () => Boolean(questions[current].querySelector('input:checked'));
+  const selected = () => questions[current].querySelector('input:checked');
   let persistTimer = 0;
   const persist = () => {
     clearTimeout(persistTimer);
@@ -2784,6 +2875,26 @@ fn render_test_session(
       Object.entries(answers()).forEach(([name,value]) => payload.set(name,value));
       fetch('/api/draft',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:payload.toString(),keepalive:true}).catch(()=>{});
     }, 120);
+  };
+  const syncMap = () => {
+    if (!qmapGrid) return;
+    if (!qmapGrid.children.length) {
+      questions.forEach((_, idx) => {
+        const dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'qmap-dot';
+        dot.textContent = String(idx + 1);
+        dot.addEventListener('click', () => {
+          qmapSheet.hidden = true;
+          show(idx, idx < current ? -1 : 1);
+        });
+        qmapGrid.appendChild(dot);
+      });
+    }
+    [...qmapGrid.children].forEach((dot, idx) => {
+      dot.classList.toggle('done', Boolean(questions[idx].querySelector('input:checked')));
+      dot.classList.toggle('current', idx === current);
+    });
   };
   const show = (index, direction = 0) => {
     current = Math.max(0, Math.min(index, questions.length - 1));
@@ -2803,12 +2914,18 @@ fn render_test_session(
     stageName.textContent = question.dataset.stageName;
     const stageNumber = [...new Set(questions.map(item => item.dataset.stage))].indexOf(question.dataset.stage) + 1;
     stageKicker.textContent = continuous ? '持续题库' : `阶段 ${stageNumber}`;
+    const chosen = selected();
+    const chosenLabel = chosen?.closest('label')?.getAttribute('aria-label');
+    if (selectedLabel) {
+      selectedLabel.textContent = chosenLabel ? `已选：${chosenLabel}` : '尚未作答，点击下方圆点选择';
+    }
     previous.disabled = current === 0;
     next.hidden = current === questions.length - 1;
     submit.hidden = current !== questions.length - 1;
-    next.disabled = !selected();
-    submit.disabled = !selected();
-    status.textContent = selected() ? '已记录，可以继续' : '请选择答案';
+    next.disabled = !chosen;
+    submit.disabled = !chosen;
+    status.textContent = chosen ? `已答 ${answeredCount}/${questions.length} 题，已自动保存` : `第 ${current + 1} 题 · 请选择答案`;
+    syncMap();
     persist();
   };
   form.addEventListener('change', event => {
@@ -2819,13 +2936,42 @@ fn render_test_session(
     answeredQuestions.add(answeredIndex);
     const selectedIndex = current;
     show(current);
-    if (!wasAnswered && selectedIndex < questions.length - 1) {
+    const autoOn = !autoNextCheckbox || autoNextCheckbox.checked;
+    if (autoOn && !wasAnswered && selectedIndex < questions.length - 1) {
       status.textContent = '已记录，正在进入下一题';
       window.setTimeout(() => {
         if (current === selectedIndex) show(selectedIndex + 1, 1);
-      }, 180);
+      }, 260);
     }
   });
+  counterBtn?.addEventListener('click', () => { syncMap(); qmapSheet.hidden = false; });
+  qmapClose?.addEventListener('click', () => { qmapSheet.hidden = true; });
+  qmapSheet?.addEventListener('click', e => { if (e.target === qmapSheet) qmapSheet.hidden = true; });
+  qmapFirstMissing?.addEventListener('click', () => {
+    const miss = questions.findIndex(q => !q.querySelector('input:checked'));
+    qmapSheet.hidden = true;
+    show(miss >= 0 ? miss : questions.length - 1, 1);
+  });
+  let sx = 0, sy = 0, st = 0, spid = null;
+  form.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('.native-scale, button, a, input, label')) { spid = null; return; }
+    spid = e.pointerId; sx = e.clientX; sy = e.clientY; st = Date.now();
+  });
+  form.addEventListener('pointercancel', () => { spid = null; });
+  form.addEventListener('pointerup', e => {
+    if (e.pointerId !== spid) return;
+    spid = null;
+    const dx = e.clientX - sx, dy = e.clientY - sy;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.65 && (Date.now() - st) < 700) {
+      if (dx > 0 && current > 0) show(current - 1, -1);
+      else if (dx < 0 && selected() && current < questions.length - 1) show(current + 1, 1);
+    }
+  });
+  window.__mbtiHandleBack = () => {
+    if (qmapSheet && !qmapSheet.hidden) { qmapSheet.hidden = true; return true; }
+    if (current > 0) { show(current - 1, -1); return true; }
+    return false;
+  };
   previous.addEventListener('click', () => show(current - 1, -1));
   next.addEventListener('click', () => { if (selected()) show(current + 1, 1); });
   form.addEventListener('submit', event => {
