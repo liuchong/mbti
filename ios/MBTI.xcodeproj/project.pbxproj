@@ -195,7 +195,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -euo pipefail\nexport IPHONEOS_DEPLOYMENT_TARGET=\"${IPHONEOS_DEPLOYMENT_TARGET:-16.0}\"\ncd \"$SRCROOT/..\"\nif [ \"${PLATFORM_NAME}\" = \"iphonesimulator\" ]; then\n  cargo rustc --release --target aarch64-apple-ios-sim --lib -- --crate-type staticlib\n  SRC_LIB=\"$SRCROOT/../target/aarch64-apple-ios-sim/release/libmbti.a\"\nelse\n  cargo rustc --release --target aarch64-apple-ios --lib -- --crate-type staticlib\n  SRC_LIB=\"$SRCROOT/../target/aarch64-apple-ios/release/libmbti.a\"\nfi\nmkdir -p \"$SRCROOT/Generated\"\ncp \"$SRC_LIB\" \"$SRCROOT/Generated/libmbti.a\"\n";
+			shellScript = "set -euo pipefail\nexport IPHONEOS_DEPLOYMENT_TARGET=\"${IPHONEOS_DEPLOYMENT_TARGET:-16.0}\"\ncd \"$SRCROOT/..\"\nif [ \"${PLATFORM_NAME}\" = \"iphonesimulator\" ]; then\n  cargo rustc --release --target aarch64-apple-ios-sim --lib --no-default-features --features client-sync -- --crate-type staticlib\n  SRC_LIB=\"$SRCROOT/../target/aarch64-apple-ios-sim/release/libmbti.a\"\nelse\n  cargo rustc --release --target aarch64-apple-ios --lib --no-default-features --features client-sync -- --crate-type staticlib\n  SRC_LIB=\"$SRCROOT/../target/aarch64-apple-ios/release/libmbti.a\"\nfi\nmkdir -p \"$SRCROOT/Generated\"\ncp \"$SRC_LIB\" \"$SRCROOT/Generated/libmbti.a\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

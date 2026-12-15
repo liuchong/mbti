@@ -1,9 +1,9 @@
+import CoreGraphics
 import Foundation
 
 enum BillingAction: Equatable {
-    case purchase(planCode: String)
+    case purchase(sku: String)
     case restore
-    case manage
 }
 
 enum NavigationPolicy {
@@ -35,8 +35,9 @@ enum NavigationPolicy {
             route = "/"
         }
         let allowed = [
-            "/", "/test", "/history", "/accounts", "/types", "/compatibility", "/services", "/theory",
-            "/careers", "/compare", "/circle", "/team", "/journal", "/pro", "/privacy", "/terms",
+            "/", "/auth", "/pass", "/test", "/history", "/accounts", "/types", "/compatibility",
+            "/services", "/theory", "/careers", "/compare", "/circle", "/team", "/journal",
+            "/pro", "/privacy", "/terms",
         ].contains(route)
             || route.hasPrefix("/report/")
             || route.hasPrefix("/type/")
@@ -56,17 +57,25 @@ enum NavigationPolicy {
         let action = (components.host ?? components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
         switch action {
         case "purchase":
-            let plan = components.queryItems?.first(where: { $0.name == "plan" })?.value ?? ""
-            if plan == "pro_annual" || plan == "pro_lifetime" {
-                return .purchase(planCode: plan)
+            let sku = components.queryItems?.first(where: { $0.name == "sku" || $0.name == "plan" })?.value ?? ""
+            if sku == "pass_30d" || sku == "pass_365d" {
+                return .purchase(sku: sku)
             }
             return nil
         case "restore":
             return .restore
-        case "manage":
-            return .manage
         default:
             return nil
         }
+    }
+
+    static func viewportTier(forWidth width: CGFloat) -> String {
+        if width >= 840 {
+            return "expanded"
+        }
+        if width >= 600 {
+            return "medium"
+        }
+        return "compact"
     }
 }

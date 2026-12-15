@@ -1,8 +1,16 @@
 use crate::account_store::{unix_time, EntitlementTransaction, SqliteAccountRepository};
 use std::env;
 
-pub const PRODUCT_ID_PRO_ANNUAL: &str = "com.liuchong.mbti.pro.annual";
-pub const PRODUCT_ID_PRO_LIFETIME: &str = "com.liuchong.mbti.pro.lifetime";
+pub const SKU_PASS_30D: &str = "pass_30d";
+pub const SKU_PASS_365D: &str = "pass_365d";
+
+pub const PRODUCT_ID_PASS_30D: &str = "com.liuchong.mbti.pass.30d";
+pub const PRODUCT_ID_PASS_365D: &str = "com.liuchong.mbti.pass.365d";
+
+pub const DAYS_PASS_30D: i64 = 30;
+pub const DAYS_PASS_365D: i64 = 365;
+pub const PRICE_FEN_PASS_30D: i64 = 990;
+pub const PRICE_FEN_PASS_365D: i64 = 3990;
 
 pub const FREE_CIRCLE_LIMIT: usize = 2;
 pub const FREE_ACCOUNT_LIMIT: usize = 1;
@@ -16,8 +24,26 @@ const ALL_ENTITLEMENT_STATE_KEYS: &[&str] = &[
     "receipt_ref",
     "purchased_at",
     "expires_at",
-    "auto_renew",
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerMode {
+    Public,
+    Local,
+}
+
+impl ServerMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "public" | "web" | "cloud" => Self::Public,
+            _ => Self::Local,
+        }
+    }
+
+    pub fn is_public(self) -> bool {
+        matches!(self, Self::Public)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanTier {
@@ -36,7 +62,7 @@ impl PlanTier {
     pub fn label(self) -> &'static str {
         match self {
             Self::Free => "免费体验版",
-            Self::Pro => "Pro 专业版",
+            Self::Pro => "Pro 使用权",
         }
     }
 
@@ -118,6 +144,21 @@ impl FeatureGate {
         }
     }
 
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim() {
+            "deep_assessment" => Some(Self::DeepAssessment),
+            "facets_cognitive" => Some(Self::FacetsAndCognitive),
+            "full_topics" => Some(Self::FullTopicGuides),
+            "career_explorer" => Some(Self::CareerExplorer),
+            "full_pair_playbook" => Some(Self::FullPairPlaybook),
+            "circle_team_tools" => Some(Self::CircleAndTeamTools),
+            "growth_journal" => Some(Self::GrowthJournal),
+            "report_exports_card" => Some(Self::ReportExportsAndCard),
+            "multi_profiles" => Some(Self::MultiProfiles),
+            _ => None,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::DeepAssessment => "深度递进测评与无限持续探索",
@@ -167,12 +208,33 @@ impl FeatureGate {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommercialConfig {
+    pub server_mode: ServerMode,
     pub default_tier: PlanTier,
     pub preview_switch_enabled: bool,
-    pub checkout_annual_url: Option<String>,
-    pub checkout_lifetime_url: Option<String>,
-    pub customer_portal_url: Option<String>,
+    pub cloud_base_url: Option<String>,
+    pub public_base_url: Option<String>,
+    pub session_secret: String,
+    pub auth_debug_code: bool,
+    pub pay_sandbox: bool,
+    pub ios_allow_third_party_login: bool,
+    pub sms_provider: String,
+    pub sms_access_key: Option<String>,
+    pub sms_secret_key: Option<String>,
+    pub sms_sign_name: Option<String>,
+    pub sms_template_code: Option<String>,
     pub support_email: Option<String>,
+    pub wechat_app_id: Option<String>,
+    pub wechat_app_secret: Option<String>,
+    pub wechat_mch_id: Option<String>,
+    pub wechat_api_v3_key: Option<String>,
+    pub wechat_serial_no: Option<String>,
+    pub wechat_private_key_pem: Option<String>,
+    pub wechat_platform_pub_pem: Option<String>,
+    pub alipay_app_id: Option<String>,
+    pub alipay_private_key_pem: Option<String>,
+    pub alipay_public_key_pem: Option<String>,
+    pub apple_bundle_id: String,
+    pub apple_pubkey_pem: Option<String>,
     pub webhook_secret: Option<String>,
     pub license_pubkey_hex: Option<String>,
     pub license_signing_key_hex: Option<String>,
@@ -181,12 +243,33 @@ pub struct CommercialConfig {
 impl Default for CommercialConfig {
     fn default() -> Self {
         Self {
+            server_mode: ServerMode::Local,
             default_tier: PlanTier::Free,
             preview_switch_enabled: false,
-            checkout_annual_url: None,
-            checkout_lifetime_url: None,
-            customer_portal_url: None,
+            cloud_base_url: None,
+            public_base_url: None,
+            session_secret: "mbti-local-dev-session-secret".to_string(),
+            auth_debug_code: false,
+            pay_sandbox: false,
+            ios_allow_third_party_login: false,
+            sms_provider: "sandbox".to_string(),
+            sms_access_key: None,
+            sms_secret_key: None,
+            sms_sign_name: None,
+            sms_template_code: None,
             support_email: None,
+            wechat_app_id: None,
+            wechat_app_secret: None,
+            wechat_mch_id: None,
+            wechat_api_v3_key: None,
+            wechat_serial_no: None,
+            wechat_private_key_pem: None,
+            wechat_platform_pub_pem: None,
+            alipay_app_id: None,
+            alipay_private_key_pem: None,
+            alipay_public_key_pem: None,
+            apple_bundle_id: "com.liuchong.mbti".to_string(),
+            apple_pubkey_pem: None,
             webhook_secret: None,
             license_pubkey_hex: option_env!("MBTI_LICENSE_PUBKEY_HEX")
                 .map(str::trim)
@@ -199,6 +282,10 @@ impl Default for CommercialConfig {
 
 impl CommercialConfig {
     pub fn from_env() -> Self {
+        let server_mode = env::var("MBTI_SERVER_MODE")
+            .ok()
+            .map(|raw| ServerMode::parse(&raw))
+            .unwrap_or(ServerMode::Local);
         let default_tier = env::var("MBTI_DEFAULT_TIER")
             .ok()
             .and_then(|value| PlanTier::parse(&value))
@@ -211,12 +298,41 @@ impl CommercialConfig {
                 .map(str::to_string)
         });
         Self {
+            server_mode,
             default_tier,
             preview_switch_enabled,
-            checkout_annual_url: safe_http_url(env_non_empty("MBTI_CHECKOUT_ANNUAL_URL")),
-            checkout_lifetime_url: safe_http_url(env_non_empty("MBTI_CHECKOUT_LIFETIME_URL")),
-            customer_portal_url: safe_http_url(env_non_empty("MBTI_CUSTOMER_PORTAL_URL")),
+            cloud_base_url: safe_http_url(env_non_empty("MBTI_CLOUD_BASE_URL").or_else(|| {
+                option_env!("MBTI_CLOUD_BASE_URL")
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            })),
+            public_base_url: safe_http_url(env_non_empty("MBTI_PUBLIC_BASE_URL")),
+            session_secret: env_non_empty("MBTI_SESSION_SECRET")
+                .unwrap_or_else(|| "mbti-local-dev-session-secret".to_string()),
+            auth_debug_code: env_flag("MBTI_AUTH_DEBUG_CODE"),
+            pay_sandbox: env_flag("MBTI_PAY_SANDBOX"),
+            ios_allow_third_party_login: env_flag("MBTI_IOS_ALLOW_THIRD_PARTY_LOGIN"),
+            sms_provider: env_non_empty("MBTI_SMS_PROVIDER")
+                .unwrap_or_else(|| "sandbox".to_string()),
+            sms_access_key: env_non_empty("MBTI_SMS_ACCESS_KEY"),
+            sms_secret_key: env_non_empty("MBTI_SMS_SECRET_KEY"),
+            sms_sign_name: env_non_empty("MBTI_SMS_SIGN_NAME"),
+            sms_template_code: env_non_empty("MBTI_SMS_TEMPLATE_CODE"),
             support_email: env_non_empty("MBTI_SUPPORT_EMAIL"),
+            wechat_app_id: env_non_empty("MBTI_WECHAT_APP_ID"),
+            wechat_app_secret: env_non_empty("MBTI_WECHAT_APP_SECRET"),
+            wechat_mch_id: env_non_empty("MBTI_WECHAT_MCH_ID"),
+            wechat_api_v3_key: env_non_empty("MBTI_WECHAT_API_V3_KEY"),
+            wechat_serial_no: env_non_empty("MBTI_WECHAT_SERIAL_NO"),
+            wechat_private_key_pem: env_non_empty("MBTI_WECHAT_PRIVATE_KEY_PEM"),
+            wechat_platform_pub_pem: env_non_empty("MBTI_WECHAT_PLATFORM_PUB_PEM"),
+            alipay_app_id: env_non_empty("MBTI_ALIPAY_APP_ID"),
+            alipay_private_key_pem: env_non_empty("MBTI_ALIPAY_PRIVATE_KEY_PEM"),
+            alipay_public_key_pem: env_non_empty("MBTI_ALIPAY_PUBLIC_KEY_PEM"),
+            apple_bundle_id: env_non_empty("MBTI_APPLE_BUNDLE_ID")
+                .unwrap_or_else(|| "com.liuchong.mbti".to_string()),
+            apple_pubkey_pem: env_non_empty("MBTI_APPLE_PUBKEY_PEM"),
             webhook_secret: env_non_empty("MBTI_BILLING_WEBHOOK_SECRET"),
             license_pubkey_hex,
             license_signing_key_hex: env_non_empty("MBTI_LICENSE_SIGNING_KEY_HEX"),
@@ -244,7 +360,9 @@ fn env_flag(name: &str) -> bool {
 }
 
 fn safe_http_url(candidate: Option<String>) -> Option<String> {
-    candidate.filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+    candidate
+        .map(|s| s.trim_end_matches('/').to_string())
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,9 +376,15 @@ pub struct EntitlementSnapshot {
     pub receipt_ref: Option<String>,
     pub purchased_at: Option<i64>,
     pub expires_at: Option<i64>,
-    pub auto_renew: bool,
+    pub remaining_days: i64,
     pub is_preview_override: bool,
     pub preview_switch_enabled: bool,
+    pub user_id: String,
+    pub phone_masked: String,
+    pub email: String,
+    pub nickname: String,
+    pub cloud_linked: bool,
+    pub has_password: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,7 +395,6 @@ pub struct PurchaseGrant {
     pub receipt_ref: String,
     pub purchased_at: i64,
     pub expires_at: Option<i64>,
-    pub auto_renew: bool,
     pub event_id: Option<String>,
     pub note: String,
 }
@@ -319,17 +442,178 @@ impl LocalEntitlementProvider {
             None
         };
 
-        let stored_tier = self
+        let cloud_session = self.repository.load_auth_session().ok().flatten();
+        let owner_user_id = cloud_session
+            .as_ref()
+            .map(|s| s.user_id.clone())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| self.repository.active_owner_user_id());
+        let cached_cloud_ent = self
             .repository
-            .get_entitlement_value("active_tier")
-            .ok()
-            .flatten()
-            .and_then(|raw| PlanTier::parse(&raw));
-        let stored_status = self
-            .repository
-            .get_entitlement_value("active_status")
+            .load_cloud_entitlement_cache(&owner_user_id)
             .ok()
             .flatten();
+
+        let (user_id, phone_masked, email, nickname, cloud_linked, has_password) =
+            match (&cloud_session, &cached_cloud_ent) {
+                (Some(sess), Some(ent)) => (
+                    sess.user_id.clone(),
+                    if ent.phone_masked.is_empty() {
+                        sess.phone_masked.clone()
+                    } else {
+                        ent.phone_masked.clone()
+                    },
+                    if ent.email.is_empty() {
+                        sess.email.clone()
+                    } else {
+                        ent.email.clone()
+                    },
+                    if ent.nickname.is_empty() {
+                        sess.nickname.clone()
+                    } else {
+                        ent.nickname.clone()
+                    },
+                    true,
+                    ent.has_password || sess.has_password,
+                ),
+                (Some(sess), None) => (
+                    sess.user_id.clone(),
+                    sess.phone_masked.clone(),
+                    sess.email.clone(),
+                    sess.nickname.clone(),
+                    true,
+                    sess.has_password,
+                ),
+                (None, _) => (
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    false,
+                    false,
+                ),
+            };
+
+        if let Some(tier) = preview {
+            return EntitlementSnapshot {
+                tier,
+                status: EntitlementStatus::Preview,
+                plan_code: if tier == PlanTier::Pro {
+                    SKU_PASS_365D.to_string()
+                } else {
+                    "free".to_string()
+                },
+                product_id: None,
+                source: "开发预览视角".to_string(),
+                provider: "preview-switch".to_string(),
+                receipt_ref: None,
+                purchased_at: None,
+                expires_at: None,
+                remaining_days: if tier == PlanTier::Pro { 365 } else { 0 },
+                is_preview_override: true,
+                preview_switch_enabled: self.config.preview_switch_enabled,
+                user_id,
+                phone_masked,
+                email,
+                nickname,
+                cloud_linked,
+                has_password,
+            };
+        }
+
+        // Logged-in cloud account uses cached signed/synced cloud entitlement first.
+        if let Some(cloud_ent) = cached_cloud_ent.as_ref().filter(|_| cloud_linked) {
+            if let Some(exp) = cloud_ent.access_expires_at {
+                if exp > now_unix {
+                    let days = remaining_days_ceil(exp, now_unix);
+                    return EntitlementSnapshot {
+                        tier: PlanTier::Pro,
+                        status: EntitlementStatus::Active,
+                        plan_code: cloud_ent.plan_code.clone(),
+                        product_id: default_product_id_for_plan(&cloud_ent.plan_code)
+                            .map(str::to_string),
+                        source: format!(
+                            "Pro 使用权有效至 {}（剩余 {days} 天）",
+                            format_unix_date(exp)
+                        ),
+                        provider: "cloud-account".to_string(),
+                        receipt_ref: Some(user_id.clone()),
+                        purchased_at: Some(cloud_ent.updated_at),
+                        expires_at: Some(exp),
+                        remaining_days: days,
+                        is_preview_override: false,
+                        preview_switch_enabled: self.config.preview_switch_enabled,
+                        user_id,
+                        phone_masked,
+                        email,
+                        nickname,
+                        cloud_linked,
+                        has_password,
+                    };
+                }
+                return EntitlementSnapshot {
+                    tier: PlanTier::Free,
+                    status: EntitlementStatus::Expired,
+                    plan_code: "free".to_string(),
+                    product_id: None,
+                    source: "Pro 使用期已到期，历史记录完整保留，购买后可随时叠加延长".to_string(),
+                    provider: "cloud-account".to_string(),
+                    receipt_ref: Some(user_id.clone()),
+                    purchased_at: Some(cloud_ent.updated_at),
+                    expires_at: Some(exp),
+                    remaining_days: 0,
+                    is_preview_override: false,
+                    preview_switch_enabled: self.config.preview_switch_enabled,
+                    user_id,
+                    phone_masked,
+                    email,
+                    nickname,
+                    cloud_linked,
+                    has_password,
+                };
+            }
+            if self.config.default_tier != PlanTier::Pro {
+                return EntitlementSnapshot {
+                    tier: PlanTier::Free,
+                    status: EntitlementStatus::Free,
+                    plan_code: "free".to_string(),
+                    product_id: None,
+                    source: "当前账号为免费体验版，开通 Pro 使用权后全端同步解锁".to_string(),
+                    provider: "cloud-account".to_string(),
+                    receipt_ref: None,
+                    purchased_at: None,
+                    expires_at: None,
+                    remaining_days: 0,
+                    is_preview_override: false,
+                    preview_switch_enabled: self.config.preview_switch_enabled,
+                    user_id,
+                    phone_masked,
+                    email,
+                    nickname,
+                    cloud_linked,
+                    has_password,
+                };
+            }
+        }
+
+        // Local guest offline entitlement fallback (e.g. offline license key before login).
+        let stored_tier = if !cloud_linked {
+            self.repository
+                .get_entitlement_value("active_tier")
+                .ok()
+                .flatten()
+                .and_then(|raw| PlanTier::parse(&raw))
+        } else {
+            None
+        };
+        let stored_status = if !cloud_linked {
+            self.repository
+                .get_entitlement_value("active_status")
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let plan_code = self
             .repository
             .get_entitlement_value("plan_code")
@@ -367,34 +651,6 @@ impl LocalEntitlementProvider {
             .ok()
             .flatten()
             .and_then(|raw| raw.parse::<i64>().ok());
-        let auto_renew = self
-            .repository
-            .get_entitlement_value("auto_renew")
-            .ok()
-            .flatten()
-            .map(|raw| raw == "1" || raw.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-
-        if let Some(tier) = preview {
-            return EntitlementSnapshot {
-                tier,
-                status: EntitlementStatus::Preview,
-                plan_code: if tier == PlanTier::Pro {
-                    "pro_preview".to_string()
-                } else {
-                    "free".to_string()
-                },
-                product_id,
-                source: "开发预览视角".to_string(),
-                provider: "preview-switch".to_string(),
-                receipt_ref,
-                purchased_at,
-                expires_at,
-                auto_renew: false,
-                is_preview_override: true,
-                preview_switch_enabled: self.config.preview_switch_enabled,
-            };
-        }
 
         if stored_status.as_deref() == Some("revoked") {
             return EntitlementSnapshot {
@@ -402,14 +658,20 @@ impl LocalEntitlementProvider {
                 status: EntitlementStatus::Revoked,
                 plan_code: "free".to_string(),
                 product_id,
-                source: "原购买已退款或撤销，当前为免费体验层".to_string(),
+                source: "原订单已退款或撤销，当前为免费体验层".to_string(),
                 provider,
                 receipt_ref,
                 purchased_at,
                 expires_at,
-                auto_renew: false,
+                remaining_days: 0,
                 is_preview_override: false,
                 preview_switch_enabled: self.config.preview_switch_enabled,
+                user_id,
+                phone_masked,
+                email,
+                nickname,
+                cloud_linked,
+                has_password,
             };
         }
 
@@ -419,14 +681,20 @@ impl LocalEntitlementProvider {
                 status: EntitlementStatus::Expired,
                 plan_code: "free".to_string(),
                 product_id,
-                source: "Pro 订阅已到期，历史记录完整保留，续费后恢复深度功能".to_string(),
+                source: "Pro 使用期已到期，历史记录完整保留，购买后可随时叠加延长".to_string(),
                 provider,
                 receipt_ref,
                 purchased_at,
                 expires_at,
-                auto_renew: false,
+                remaining_days: 0,
                 is_preview_override: false,
                 preview_switch_enabled: self.config.preview_switch_enabled,
+                user_id,
+                phone_masked,
+                email,
+                nickname,
+                cloud_linked,
+                has_password,
             };
         }
 
@@ -438,31 +706,35 @@ impl LocalEntitlementProvider {
                         status: EntitlementStatus::Expired,
                         plan_code: "free".to_string(),
                         product_id,
-                        source: "Pro 订阅已到期，历史记录完整保留，续费后恢复深度功能".to_string(),
+                        source: "Pro 使用期已到期，历史记录完整保留，购买后可随时叠加延长"
+                            .to_string(),
                         provider,
                         receipt_ref,
                         purchased_at,
                         expires_at,
-                        auto_renew: false,
+                        remaining_days: 0,
                         is_preview_override: false,
                         preview_switch_enabled: self.config.preview_switch_enabled,
+                        user_id,
+                        phone_masked,
+                        email,
+                        nickname,
+                        cloud_linked,
+                        has_password,
                     };
                 }
             }
-            let effective_plan = plan_code.unwrap_or_else(|| {
-                if expires_at.is_some() {
-                    "pro_annual".to_string()
-                } else {
-                    "pro_lifetime".to_string()
-                }
-            });
+            let effective_plan = normalize_pass_sku(plan_code.as_deref().unwrap_or(SKU_PASS_365D));
+            let remaining_days = expires_at
+                .map(|exp| remaining_days_ceil(exp, now_unix))
+                .unwrap_or(0);
             let source = match expires_at {
                 Some(exp) => format!(
-                    "{}有效至 {}",
+                    "{}有效至 {}（剩余 {remaining_days} 天）",
                     plan_label(&effective_plan),
                     format_unix_date(exp)
                 ),
-                None => format!("{}永久有效", plan_label(&effective_plan)),
+                None => format!("{}有效", plan_label(&effective_plan)),
             };
             return EntitlementSnapshot {
                 tier: PlanTier::Pro,
@@ -474,9 +746,15 @@ impl LocalEntitlementProvider {
                 receipt_ref,
                 purchased_at,
                 expires_at,
-                auto_renew,
+                remaining_days,
                 is_preview_override: false,
                 preview_switch_enabled: self.config.preview_switch_enabled,
+                user_id,
+                phone_masked,
+                email,
+                nickname,
+                cloud_linked,
+                has_password,
             };
         }
 
@@ -489,23 +767,33 @@ impl LocalEntitlementProvider {
                 EntitlementStatus::Free
             },
             plan_code: if default_tier == PlanTier::Pro {
-                "pro_lifetime".to_string()
+                SKU_PASS_365D.to_string()
             } else {
                 "free".to_string()
             },
             product_id: None,
             source: if default_tier == PlanTier::Pro {
-                "已默认开启完整专业版".to_string()
+                "已默认开启完整 Pro 使用权".to_string()
             } else {
-                "当前使用免费体验层，升级 Pro 解锁全部深度能力".to_string()
+                "当前使用免费体验层，开通 Pro 使用权后全端同步解锁".to_string()
             },
             provider,
             receipt_ref: None,
             purchased_at: None,
             expires_at: None,
-            auto_renew: false,
+            remaining_days: if default_tier == PlanTier::Pro {
+                365
+            } else {
+                0
+            },
             is_preview_override: false,
             preview_switch_enabled: self.config.preview_switch_enabled,
+            user_id,
+            phone_masked,
+            email,
+            nickname,
+            cloud_linked,
+            has_password,
         }
     }
 
@@ -521,9 +809,11 @@ impl LocalEntitlementProvider {
         } else {
             now
         };
-        let plan_code = normalize_plan_code(&grant.plan_code, grant.expires_at);
+        let plan_code = normalize_pass_sku(&grant.plan_code);
         let product_id = if grant.product_id.trim().is_empty() {
-            default_product_id_for_plan(&plan_code).to_string()
+            default_product_id_for_plan(&plan_code)
+                .unwrap_or(PRODUCT_ID_PASS_30D)
+                .to_string()
         } else {
             grant.product_id.trim().to_string()
         };
@@ -548,8 +838,6 @@ impl LocalEntitlementProvider {
         } else {
             self.repository.clear_entitlement_value("expires_at")?;
         }
-        self.repository
-            .set_entitlement_value("auto_renew", if grant.auto_renew { "1" } else { "0" })?;
         self.repository.clear_entitlement_value("preview_tier")?;
 
         self.repository
@@ -570,32 +858,42 @@ impl LocalEntitlementProvider {
         Ok(true)
     }
 
-    /// Standard purchase activation hook for StoreKit 2, Google Play Billing,
-    /// or a verified web checkout callback.
-    pub fn activate_purchase(
+    /// Stack `days * 86_400` seconds onto active expiry (or `now + days * 86_400` if expired/free).
+    #[allow(clippy::too_many_arguments)]
+    pub fn stack_duration_grant(
         &self,
         provider: &str,
+        sku_code: &str,
         receipt_ref: &str,
-        expires_at: Option<i64>,
-    ) -> rusqlite::Result<()> {
-        let plan_code = if expires_at.is_some() {
-            "pro_annual"
-        } else {
-            "pro_lifetime"
-        };
-        let product_id = default_product_id_for_plan(plan_code);
-        let _ = self.activate_grant(&PurchaseGrant {
+        days: i64,
+        event_id: Option<&str>,
+        note: &str,
+        now_unix: i64,
+    ) -> rusqlite::Result<bool> {
+        if let Some(eid) = event_id {
+            if self.repository.has_entitlement_event(eid)? {
+                return Ok(false);
+            }
+        }
+        let existing_exp = self
+            .repository
+            .get_entitlement_value("expires_at")?
+            .and_then(|v| v.parse::<i64>().ok());
+        let new_exp = stack_duration_expiry(existing_exp, now_unix, days);
+        let plan_code = normalize_pass_sku(sku_code);
+        let product_id = default_product_id_for_plan(&plan_code)
+            .unwrap_or(PRODUCT_ID_PASS_30D)
+            .to_string();
+        self.activate_grant(&PurchaseGrant {
             provider: provider.to_string(),
-            plan_code: plan_code.to_string(),
-            product_id: product_id.to_string(),
+            plan_code,
+            product_id,
             receipt_ref: receipt_ref.to_string(),
-            purchased_at: unix_time(),
-            expires_at,
-            auto_renew: expires_at.is_some(),
-            event_id: None,
-            note: "激活专业版权益".to_string(),
-        })?;
-        Ok(())
+            purchased_at: now_unix,
+            expires_at: Some(new_exp),
+            event_id: event_id.map(str::to_string),
+            note: note.to_string(),
+        })
     }
 
     pub fn revoke_entitlement(
@@ -618,19 +916,18 @@ impl LocalEntitlementProvider {
             .repository
             .get_entitlement_value("receipt_ref")?
             .unwrap_or_default();
-        let matches_active = current_provider == provider
-            || (!receipt_ref.trim().is_empty() && current_receipt == receipt_ref.trim());
-        if matches_active {
+        if current_provider == provider
+            || (!receipt_ref.trim().is_empty() && current_receipt == receipt_ref.trim())
+        {
             self.repository
                 .set_entitlement_value("active_tier", PlanTier::Free.as_str())?;
             self.repository
                 .set_entitlement_value("active_status", "revoked")?;
-            self.repository.set_entitlement_value("auto_renew", "0")?;
         }
         let plan_code = self
             .repository
             .get_entitlement_value("plan_code")?
-            .unwrap_or_else(|| "pro_annual".to_string());
+            .unwrap_or_else(|| SKU_PASS_30D.to_string());
         let product_id = self
             .repository
             .get_entitlement_value("product_id")?
@@ -652,113 +949,9 @@ impl LocalEntitlementProvider {
         Ok(true)
     }
 
-    pub fn mark_expired(
-        &self,
-        provider: &str,
-        receipt_ref: &str,
-        expires_at: Option<i64>,
-        reason: &str,
-        event_id: Option<&str>,
-    ) -> rusqlite::Result<bool> {
-        if let Some(eid) = event_id {
-            if self.repository.has_entitlement_event(eid)? {
-                return Ok(false);
-            }
-        }
-        let current_provider = self
-            .repository
-            .get_entitlement_value("provider")?
-            .unwrap_or_default();
-        let current_receipt = self
-            .repository
-            .get_entitlement_value("receipt_ref")?
-            .unwrap_or_default();
-        if current_provider == provider
-            || (!receipt_ref.trim().is_empty() && current_receipt == receipt_ref.trim())
-        {
-            self.repository
-                .set_entitlement_value("active_tier", PlanTier::Free.as_str())?;
-            self.repository
-                .set_entitlement_value("active_status", "expired")?;
-            self.repository.set_entitlement_value("auto_renew", "0")?;
-            if let Some(ts) = expires_at {
-                self.repository
-                    .set_entitlement_value("expires_at", &ts.to_string())?;
-            }
-        }
-        let plan_code = self
-            .repository
-            .get_entitlement_value("plan_code")?
-            .unwrap_or_else(|| "pro_annual".to_string());
-        let product_id = self
-            .repository
-            .get_entitlement_value("product_id")?
-            .unwrap_or_default();
+    pub fn clear_local_entitlement(&self) -> rusqlite::Result<()> {
         self.repository
-            .record_entitlement_transaction(&EntitlementTransaction {
-                id: String::new(),
-                event_id: event_id.map(str::to_string),
-                provider: provider.trim().to_string(),
-                plan_code,
-                product_id,
-                action: "expire".to_string(),
-                receipt_ref: receipt_ref.trim().to_string(),
-                purchased_at: unix_time(),
-                expires_at,
-                note: reason.to_string(),
-                created_at: unix_time(),
-            })?;
-        Ok(true)
-    }
-
-    /// Reconciles native app store entitlements without clobbering offline
-    /// license keys or unrelated provider grants.
-    pub fn sync_store_entitlement(
-        &self,
-        provider: &str,
-        grant: Option<&PurchaseGrant>,
-        clear_reason: &str,
-    ) -> rusqlite::Result<()> {
-        if let Some(grant) = grant {
-            let _ = self.activate_grant(grant)?;
-            return Ok(());
-        }
-        let current_provider = self
-            .repository
-            .get_entitlement_value("provider")?
-            .unwrap_or_default();
-        if current_provider == provider {
-            let current_receipt = self
-                .repository
-                .get_entitlement_value("receipt_ref")?
-                .unwrap_or_default();
-            let current_plan = self
-                .repository
-                .get_entitlement_value("plan_code")?
-                .unwrap_or_else(|| "free".to_string());
-            let current_product = self
-                .repository
-                .get_entitlement_value("product_id")?
-                .unwrap_or_default();
-            self.repository
-                .clear_entitlement_keys(ALL_ENTITLEMENT_STATE_KEYS)?;
-            let _ = self
-                .repository
-                .record_entitlement_transaction(&EntitlementTransaction {
-                    id: String::new(),
-                    event_id: None,
-                    provider: provider.trim().to_string(),
-                    plan_code: current_plan,
-                    product_id: current_product,
-                    action: "sync_clear".to_string(),
-                    receipt_ref: current_receipt,
-                    purchased_at: unix_time(),
-                    expires_at: None,
-                    note: clear_reason.to_string(),
-                    created_at: unix_time(),
-                });
-        }
-        Ok(())
+            .clear_entitlement_keys(ALL_ENTITLEMENT_STATE_KEYS)
     }
 
     pub fn set_preview_tier(&self, tier: PlanTier) -> rusqlite::Result<()> {
@@ -783,39 +976,102 @@ impl EntitlementProvider for LocalEntitlementProvider {
     }
 }
 
-pub fn normalize_plan_code(raw: &str, expires_at: Option<i64>) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "pro_annual" | "annual" | "yearly" => "pro_annual".to_string(),
-        "pro_lifetime" | "lifetime" => "pro_lifetime".to_string(),
-        _ if expires_at.is_some() => "pro_annual".to_string(),
-        _ => "pro_lifetime".to_string(),
+pub fn stack_duration_expiry(current_expires_at: Option<i64>, now_unix: i64, days: i64) -> i64 {
+    let base = current_expires_at
+        .filter(|&ts| ts > now_unix)
+        .unwrap_or(now_unix);
+    base + days.max(1) * 86_400
+}
+
+pub fn subtract_duration_expiry(
+    current_expires_at: Option<i64>,
+    now_unix: i64,
+    days: i64,
+) -> Option<i64> {
+    let exp = current_expires_at?;
+    let reduced = exp - days.max(1) * 86_400;
+    if reduced <= now_unix {
+        Some(now_unix)
+    } else {
+        Some(reduced)
     }
 }
 
-pub fn default_product_id_for_plan(plan_code: &str) -> &'static str {
-    match plan_code {
-        "pro_annual" => PRODUCT_ID_PRO_ANNUAL,
-        _ => PRODUCT_ID_PRO_LIFETIME,
+pub fn remaining_days_ceil(expires_at: i64, now_unix: i64) -> i64 {
+    if expires_at <= now_unix {
+        0
+    } else {
+        (expires_at - now_unix + 86_399) / 86_400
+    }
+}
+
+pub fn normalize_pass_sku(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pass_30d" | "30d" | "month" | "monthly" | PRODUCT_ID_PASS_30D => SKU_PASS_30D.to_string(),
+        "pass_365d" | "365d" | "year" | "yearly" | PRODUCT_ID_PASS_365D => {
+            SKU_PASS_365D.to_string()
+        }
+        _ => SKU_PASS_30D.to_string(),
+    }
+}
+
+pub fn is_valid_pass_sku(raw: &str) -> bool {
+    matches!(raw.trim(), SKU_PASS_30D | SKU_PASS_365D)
+}
+
+pub fn duration_days_for_sku(sku: &str) -> Option<i64> {
+    match sku.trim() {
+        SKU_PASS_30D => Some(DAYS_PASS_30D),
+        SKU_PASS_365D => Some(DAYS_PASS_365D),
+        _ => None,
+    }
+}
+
+pub fn amount_fen_for_sku(sku: &str, quantity: i64) -> Option<i64> {
+    let unit = match sku.trim() {
+        SKU_PASS_30D => PRICE_FEN_PASS_30D,
+        SKU_PASS_365D => PRICE_FEN_PASS_365D,
+        _ => return None,
+    };
+    let qty = quantity.clamp(1, 12);
+    Some(unit * qty)
+}
+
+pub fn default_product_id_for_plan(plan_code: &str) -> Option<&'static str> {
+    match plan_code.trim() {
+        SKU_PASS_30D => Some(PRODUCT_ID_PASS_30D),
+        SKU_PASS_365D => Some(PRODUCT_ID_PASS_365D),
+        _ => None,
+    }
+}
+
+pub fn sku_for_product_id(product_id: &str) -> Option<&'static str> {
+    match product_id.trim() {
+        PRODUCT_ID_PASS_30D => Some(SKU_PASS_30D),
+        PRODUCT_ID_PASS_365D => Some(SKU_PASS_365D),
+        _ => None,
     }
 }
 
 pub fn plan_label(plan_code: &str) -> &'static str {
-    match plan_code {
-        "pro_annual" => "Pro 年度会员",
-        "pro_lifetime" => "Pro 终身买断版",
-        "pro_preview" => "Pro 预览体验",
+    match plan_code.trim() {
+        SKU_PASS_30D => "Pro 30 天使用权",
+        SKU_PASS_365D => "Pro 365 天使用权",
+        "license" | "pass_custom" => "Pro 使用权兑换码",
         _ => "免费体验版",
     }
 }
 
 pub fn provider_label(provider: &str) -> &'static str {
-    match provider {
-        "appstore" => "App Store 内购",
-        "googleplay" => "Google Play 内购",
-        "license-key" => "离线签名授权码",
-        "web-webhook" => "Web 在线订单",
+    match provider.trim() {
+        "alipay" | "alipay_page" | "alipay_wap" | "alipay_app" => "支付宝支付",
+        "wechat" | "wechat_native" | "wechat_h5" | "wechat_jsapi" | "wechat_app" => "微信支付",
+        "appstore" | "apple_iap" => "App Store 非续期购买",
+        "license-key" | "license_code" => "兑换码激活",
+        "sandbox" => "沙箱模拟支付",
+        "cloud-account" => "云端账号同步",
         "preview-switch" => "本地预览开关",
-        _ => "未激活",
+        _ => "免费体验",
     }
 }
 
@@ -831,6 +1087,73 @@ pub fn mask_receipt_ref(raw: &str) -> String {
     let head: String = chars.iter().take(4).collect();
     let tail: String = chars.iter().skip(chars.len() - 4).collect();
     format!("{head}••••{tail}")
+}
+
+/// Normalize a Chinese mainland or international E.164 phone number.
+pub fn normalize_phone_e164(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '+')
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    if let Some(rest) = cleaned.strip_prefix("+86") {
+        let digits: String = rest.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 11 && digits.starts_with('1') {
+            return Some(format!("+86{digits}"));
+        }
+        return None;
+    }
+    if let Some(rest) = cleaned.strip_prefix('+') {
+        let digits: String = rest.chars().filter(|c| c.is_ascii_digit()).collect();
+        if (7..=15).contains(&digits.len()) {
+            return Some(format!("+{digits}"));
+        }
+        return None;
+    }
+    let digits: String = cleaned.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 11 && digits.starts_with('1') {
+        Some(format!("+86{digits}"))
+    } else if digits.len() == 13 && digits.starts_with("861") {
+        Some(format!("+{digits}"))
+    } else {
+        None
+    }
+}
+
+pub fn mask_phone_display(phone_e164: &str) -> String {
+    let local = phone_e164.strip_prefix("+86").unwrap_or(phone_e164);
+    let chars: Vec<char> = local.chars().collect();
+    if chars.len() >= 11 {
+        let head: String = chars.iter().take(3).collect();
+        let tail: String = chars.iter().skip(chars.len() - 4).collect();
+        format!("{head}****{tail}")
+    } else if chars.len() > 4 {
+        let head: String = chars.iter().take(2).collect();
+        let tail: String = chars.iter().skip(chars.len() - 2).collect();
+        format!("{head}****{tail}")
+    } else {
+        phone_e164.to_string()
+    }
+}
+
+pub fn normalize_email(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let (local, domain) = lower.split_once('@')?;
+    if local.is_empty()
+        || local.len() > 64
+        || domain.len() < 3
+        || domain.len() > 120
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || lower.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    Some(lower)
 }
 
 pub fn format_unix_date(ts: i64) -> String {
@@ -863,6 +1186,8 @@ pub struct CommercialPlan {
     pub badge: &'static str,
     pub name: &'static str,
     pub price_display: &'static str,
+    pub duration_days: i64,
+    pub amount_fen: i64,
     pub billing_note: &'static str,
     pub summary: &'static str,
     pub highlights: &'static [&'static str],
@@ -876,49 +1201,54 @@ pub fn commercial_plans() -> [CommercialPlan; 3] {
             badge: "免费起步",
             name: "免费体验版",
             price_display: "¥0",
+            duration_days: 0,
+            amount_fen: 0,
             billing_note: "永久免费",
-            summary: "快速认识基础偏好、16 型图鉴与核心关系指标",
+            summary: "快速完成 40 题基础测评，认识 16 型人格百科与关系基础分",
             highlights: &[
                 "40 题核心探索测评与基础四维比例",
-                "4 项核心行为子维度预览与 16 型总览/优势盲点",
+                "4 项核心行为子维度预览与 16 型总览",
                 "96 个领域专栏每篇前 2 节精简导读",
                 "84+ 细分职业列表检索与个人匹配概括",
                 "256 组关系协调度评级、五项基础分与双型对比",
-                "最多保存 2 位亲友关系簿、1 个本地档案与永久免费 JSON 备份",
+                "最多保存 2 位亲友关系簿、1 个本地档案与全量 JSON 备份",
             ],
         },
         CommercialPlan {
-            code: "pro_annual",
-            product_id: Some(PRODUCT_ID_PRO_ANNUAL),
-            badge: "年度畅享",
-            name: "Pro 年度会员",
-            price_display: "¥98",
-            billing_note: "/ 年（自动续订，随时取消）",
-            summary: "适合持续自我观察、求职进阶与日常关系经营",
+            code: SKU_PASS_30D,
+            product_id: Some(PRODUCT_ID_PASS_30D),
+            badge: "灵活体验",
+            name: "Pro 30 天使用权",
+            price_display: "¥9.9",
+            duration_days: DAYS_PASS_30D,
+            amount_fen: PRICE_FEN_PASS_30D,
+            billing_note: "/ 30 天 · 单次购买不自动续费 · 可叠加时长",
+            summary: "适合当月深度测评、求职准备或关系集中复盘，全端账号即时同步",
             highlights: &[
                 "80 / 120 / 200 题四层递进与 10 万+ 无限持续探索",
-                "全 20 项 Step-II 行为子维度（含反偏好独特亮点）",
-                "荣格八维雷达、5–8 阴影功能与 Loop/Grip 高压脱困",
-                "96 个逐型定制深度专栏全量 576 节与实操话术",
-                "84+ 细分职业完整说明书、避坑岗位、简历面试与转行实验",
-                "256 组全深度双向沟通、职场配合、五场景与冲突修复脚本",
-                "无限亲友关系簿 + 2–8 人团队分析仪 + 90 天成长打卡日记",
-                "多角色独立档案 + 22 章 PDF/Word 报告与高清名片海报",
+                "全 20 项 Step-II 行为子维度（含反偏好亮点）",
+                "荣格八维雷达、5–8 阴影功能与 Loop/Grip 脱困方案",
+                "96 个逐型深度专栏全量 576 节与 84+ 职业求职攻略",
+                "256 组双向沟通、职场配合与五场景完整相处手册",
+                "无限亲友关系簿 + 2–8 人团队分析仪 + 90 天成长打卡",
+                "多角色独立档案 + 22 章 PDF/Word 报告与高清名片导出",
             ],
         },
         CommercialPlan {
-            code: "pro_lifetime",
-            product_id: Some(PRODUCT_ID_PRO_LIFETIME),
-            badge: "推荐买断",
-            name: "Pro 终身买断版",
-            price_display: "¥198",
-            billing_note: "一次性买断 · 永久有效",
-            summary: "一次付费永久解锁全部本地专业能力，无后续续费压力",
+            code: SKU_PASS_365D,
+            product_id: Some(PRODUCT_ID_PASS_365D),
+            badge: "超值推荐",
+            name: "Pro 365 天使用权",
+            price_display: "¥39.9",
+            duration_days: DAYS_PASS_365D,
+            amount_fen: PRICE_FEN_PASS_365D,
+            billing_note: "/ 365 天 · 单次购买不自动续费 · 可叠加延长",
+            summary: "折合每天不到 ¥0.11，全年畅享全端云同步与完整 Pro 深度工具",
             highlights: &[
-                "包含 Pro 年度会员全部深度测评、百科、工具与导出能力",
-                "一次买断永久生效，支持跨设备恢复购买与离线授权码",
-                "全部数据永久离线归你所有，支持任意导出与 JSON 备份迁移",
-                "支持多档案家庭/工作/伴侣独立管理与后续题库持续更新",
+                "包含 Pro 30 天使用权全部深度功能与全端云同步权益",
+                "绑定手机号账号后在 Web、Android、iOS、平板、电脑全端通用",
+                "支持一次买多份或随时续购，新购天数直接叠加到当前到期时间",
+                "到期后不自动扣费，已保存测评记录、关系簿与日记永久保留",
             ],
         },
     ]
@@ -938,12 +1268,43 @@ mod tests {
         let plans = commercial_plans();
         assert_eq!(plans.len(), 3);
         assert!(plans.iter().all(|p| !p.highlights.is_empty()));
-        assert_eq!(plans[1].product_id, Some(PRODUCT_ID_PRO_ANNUAL));
-        assert_eq!(plans[2].product_id, Some(PRODUCT_ID_PRO_LIFETIME));
+        assert_eq!(plans[1].code, SKU_PASS_30D);
+        assert_eq!(plans[1].amount_fen, 990);
+        assert_eq!(plans[1].duration_days, 30);
+        assert_eq!(plans[1].product_id, Some(PRODUCT_ID_PASS_30D));
+        assert_eq!(plans[2].code, SKU_PASS_365D);
+        assert_eq!(plans[2].amount_fen, 3990);
+        assert_eq!(plans[2].duration_days, 365);
+        assert_eq!(plans[2].product_id, Some(PRODUCT_ID_PASS_365D));
     }
 
     #[test]
-    fn snapshot_boundary_masking_and_store_sync_isolation() {
+    fn phone_normalization_and_duration_stacking_invariants() {
+        assert_eq!(
+            normalize_phone_e164("13800138000"),
+            Some("+8613800138000".into())
+        );
+        assert_eq!(
+            normalize_phone_e164(" +86 138-0013-8000 "),
+            Some("+8613800138000".into())
+        );
+        assert_eq!(normalize_phone_e164("12345"), None);
+        assert_eq!(mask_phone_display("+8613800138000"), "138****8000");
+        assert_eq!(
+            normalize_email(" User@Example.COM "),
+            Some("user@example.com".into())
+        );
+        assert_eq!(normalize_email("bad-email"), None);
+
+        let now = 1_750_000_000;
+        let first = stack_duration_expiry(None, now, 30);
+        assert_eq!(first, now + 30 * 86_400);
+        let stacked = stack_duration_expiry(Some(first), now + 86_400, 365);
+        assert_eq!(stacked, first + 365 * 86_400);
+    }
+
+    #[test]
+    fn snapshot_boundary_masking_and_duration_grant() {
         assert_eq!(mask_receipt_ref(""), "—");
         assert_eq!(mask_receipt_ref("ORD-1234"), "ORD-1234");
         assert_eq!(mask_receipt_ref("ORD-1234567890"), "ORD-••••7890");
@@ -958,20 +1319,30 @@ mod tests {
         let provider = LocalEntitlementProvider::with_config(repo, CommercialConfig::default());
 
         let now = 1_750_000_000;
-        let exp = now + 1000;
-        provider
-            .activate_grant(&PurchaseGrant {
-                provider: "appstore".to_string(),
-                plan_code: "pro_annual".to_string(),
-                product_id: PRODUCT_ID_PRO_ANNUAL.to_string(),
-                receipt_ref: "APP-001".to_string(),
-                purchased_at: now,
-                expires_at: Some(exp),
-                auto_renew: true,
-                event_id: None,
-                note: "sub".to_string(),
-            })
-            .unwrap();
+        assert!(provider
+            .stack_duration_grant(
+                "alipay",
+                SKU_PASS_30D,
+                "ORD-1",
+                30,
+                Some("ev_1"),
+                "Pro 30d",
+                now
+            )
+            .unwrap());
+        // Replay blocked
+        assert!(!provider
+            .stack_duration_grant(
+                "alipay",
+                SKU_PASS_30D,
+                "ORD-1",
+                30,
+                Some("ev_1"),
+                "Pro 30d",
+                now
+            )
+            .unwrap());
+        let exp = now + 30 * 86_400;
         let before = provider.snapshot_at(exp - 1);
         assert_eq!(before.tier, PlanTier::Pro);
         assert_eq!(before.status, EntitlementStatus::Active);
@@ -979,30 +1350,6 @@ mod tests {
         let exact = provider.snapshot_at(exp);
         assert_eq!(exact.tier, PlanTier::Free);
         assert_eq!(exact.status, EntitlementStatus::Expired);
-
-        // Clearing matching store clears state; unrelated store clear preserves license-key
-        provider
-            .sync_store_entitlement("appstore", None, "refunded")
-            .unwrap();
-        assert_eq!(provider.snapshot_at(now).tier, PlanTier::Free);
-
-        provider
-            .activate_grant(&PurchaseGrant {
-                provider: "license-key".to_string(),
-                plan_code: "pro_lifetime".to_string(),
-                product_id: PRODUCT_ID_PRO_LIFETIME.to_string(),
-                receipt_ref: "ORD-LIC-999".to_string(),
-                purchased_at: now,
-                expires_at: None,
-                auto_renew: false,
-                event_id: None,
-                note: "offline".to_string(),
-            })
-            .unwrap();
-        provider
-            .sync_store_entitlement("googleplay", None, "no play")
-            .unwrap();
-        assert_eq!(provider.snapshot_at(now).tier, PlanTier::Pro);
 
         let _ = std::fs::remove_dir_all(dir);
     }

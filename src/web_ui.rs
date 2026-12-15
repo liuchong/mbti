@@ -17,8 +17,8 @@ use crate::content::{
 };
 use crate::entitlement::{
     commercial_plans, format_unix_date, mask_receipt_ref, plan_label, provider_label,
-    CommercialConfig, EntitlementSnapshot, FeatureGate, PlanTier, FREE_ACCOUNT_LIMIT,
-    FREE_CIRCLE_LIMIT,
+    CommercialConfig, EntitlementSnapshot, FeatureGate, PlanTier, DAYS_PASS_30D, DAYS_PASS_365D,
+    FREE_ACCOUNT_LIMIT, FREE_CIRCLE_LIMIT, SKU_PASS_30D, SKU_PASS_365D,
 };
 use crate::export::escape_html;
 use crate::ui_charts::{
@@ -30,56 +30,135 @@ use std::collections::{HashMap, HashSet};
 fn shell_start(title: &str, entitlement: Option<&EntitlementSnapshot>) -> String {
     let tier_badge = entitlement
         .map(|e| {
+            let label = if e.tier == PlanTier::Pro {
+                if e.remaining_days > 0 {
+                    format!("Pro 剩 {} 天", e.remaining_days)
+                } else {
+                    "Pro 有效".to_string()
+                }
+            } else {
+                "升级 Pro".to_string()
+            };
             format!(
-                r#"<a href="/pro" class="tier-pill {}">{}</a>"#,
+                r#"<a href="/pro" class="tier-pill {}">{label}</a>"#,
                 if e.tier == PlanTier::Pro {
                     "tier-pro"
                 } else {
                     "tier-free"
-                },
-                if e.tier == PlanTier::Pro {
-                    "PRO 专业版"
-                } else {
-                    "免费体验"
                 }
             )
         })
         .unwrap_or_default();
+    let account_entry = entitlement
+        .map(|e| {
+            if e.cloud_linked {
+                let display = if e.phone_masked.is_empty() {
+                    "已登录账号"
+                } else {
+                    e.phone_masked.as_str()
+                };
+                format!(
+                    r#"<a href="/accounts" class="topbar-account-link"><span>{}</span></a>"#,
+                    escape_html(display)
+                )
+            } else {
+                r#"<a href="/auth" class="topbar-account-link">登录 / 注册</a>"#.to_string()
+            }
+        })
+        .unwrap_or_else(|| {
+            r#"<a href="/auth" class="topbar-account-link">登录 / 注册</a>"#.to_string()
+        });
     format!(
-        r#"<!doctype html><html lang="zh-CN"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{}</title><link rel="stylesheet" href="/assets/app.css"></head><body>
+        r##"<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="MBTI 专业人格测评与认知科学分析平台：支持 40–200+ 题递进校准、荣格八维、84+ 细分职业库、256 组双向关系沟通与跨端云同步。">
+<meta name="theme-color" content="#1d7a6f">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{title_esc}">
+<meta property="og:description" content="科学人格探索、职业适配、双向关系翻译与跨端云同步。">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/assets/mbti-icon.svg" type="image/svg+xml">
+<title>{title_esc}</title><link rel="stylesheet" href="/assets/app.css"></head><body>
 <header class="topbar">
-  <a href="/" class="brand"><img src="/assets/mbti-icon.svg" alt=""><b>MBTI</b></a>
-  <nav>
-    <a href="/types">人格图鉴</a>
-    <a href="/careers">职业库</a>
-    <a href="/compatibility">关系与团队</a>
-    <a href="/services">工具与成长</a>
-    <a href="/accounts">档案</a>
-    {tier_badge}
-    <a class="nav-cta" href="/#length">开始测评</a>
-  </nav>
-</header>"#,
-        escape_html(title)
+  <div class="topbar-inner">
+    <a href="/" class="brand"><img src="/assets/mbti-icon.svg" alt=""><b>MBTI 测评</b><span class="brand-sub">科学人格与关系</span></a>
+    <nav class="topbar-nav" aria-label="主导航">
+      <a href="/types">人格图鉴</a>
+      <a href="/careers">职业库</a>
+      <a href="/compatibility">关系与团队</a>
+      <a href="/services">工具与成长</a>
+      <a href="/accounts">档案与同步</a>
+    </nav>
+    <div class="topbar-right">
+      {tier_badge}
+      {account_entry}
+      <a class="topbar-cta" href="/#length">开始测评</a>
+    </div>
+  </div>
+</header>
+<nav class="web-tablet-rail" aria-label="平板快捷导航">
+  <a href="/"><i>⌂</i><span>首页</span></a>
+  <a href="/types"><i>◇</i><span>图鉴</span></a>
+  <a href="/compatibility"><i>♡</i><span>关系</span></a>
+  <a href="/services"><i>↗</i><span>成长</span></a>
+  <a href="/accounts"><i>☺</i><span>账号</span></a>
+</nav>"##,
+        title_esc = escape_html(title)
     )
 }
 
 fn shell_end() -> &'static str {
     r#"<footer class="site-footer">
-  <span>MBTI 专业版 · 离线优先本地存储 · 科学自我探索工具</span>
-  <nav>
-    <a href="/theory">理论与八维</a>
-    <a href="/compare">双型对比</a>
-    <a href="/circle">亲友关系簿</a>
-    <a href="/team">团队分析仪</a>
-    <a href="/journal">成长打卡</a>
-    <a href="/history">测评记录</a>
-    <a href="/pro">Pro 权益</a>
-    <a href="/privacy">隐私与边界</a>
-    <a href="/terms">服务条款</a>
-  </nav>
-</footer><script>(()=>{document.querySelectorAll('textarea[name="proof_note"]').forEach(ta=>{const min=Number(ta.getAttribute('minlength')||8);const hint=document.createElement('small');hint.className='proof-counter';const sync=()=>{const len=ta.value.trim().length;if(len>=min){hint.textContent=`✓ 已输入 ${len} 字（已满足至少 ${min} 字）`;hint.classList.add('ok');}else{hint.textContent=`已输入 ${len} 字，还差 ${min-len} 字（至少 ${min} 字）`;hint.classList.remove('ok');}};ta.after(hint);ta.addEventListener('input',sync);sync();});})();</script></body></html>"#
+  <div class="site-footer-inner">
+    <div class="site-footer-grid">
+      <div class="site-footer-brand">
+        <a href="/" class="brand"><img src="/assets/mbti-icon.svg" alt=""><b>MBTI 测评</b></a>
+        <p>面向个人自我探索、职业选择与人际沟通的科学人格分析平台。支持手机号账号跨端云同步与离线优先数据主权。</p>
+      </div>
+      <div class="site-footer-col">
+        <h4>测评与图鉴</h4>
+        <nav>
+          <a href="/test?questions=40">40 题探索测评</a>
+          <a href="/types">16 型人格图鉴</a>
+          <a href="/careers">84+ 细分职业库</a>
+          <a href="/theory">荣格八维理论</a>
+        </nav>
+      </div>
+      <div class="site-footer-col">
+        <h4>关系与成长</h4>
+        <nav>
+          <a href="/compatibility">256 组关系配对</a>
+          <a href="/compare">12 组易混对比</a>
+          <a href="/circle">亲友关系簿</a>
+          <a href="/team">团队动力学分析</a>
+          <a href="/journal">30/90 天成长日记</a>
+        </nav>
+      </div>
+      <div class="site-footer-col">
+        <h4>账号与合规</h4>
+        <nav>
+          <a href="/auth">登录 / 注册</a>
+          <a href="/accounts">云同步与多档案</a>
+          <a href="/pro">Pro 使用权（¥9.9 起）</a>
+          <a href="/privacy">隐私与数据边界</a>
+          <a href="/terms">服务与退款条款</a>
+        </nav>
+      </div>
+    </div>
+    <div class="site-footer-bottom">
+      <span>MBTI 专业探索平台 · 数据离线优先与跨端云同步 · 仅供个人探索与沟通参考</span>
+      <span><a href="/privacy">隐私政策</a> · <a href="/terms">服务条款</a> · <a href="/sitemap.xml">站点地图</a></span>
+    </div>
+  </div>
+</footer>
+<nav class="web-mobile-tabbar" aria-label="手机端导航">
+  <a href="/"><i>⌂</i><span>首页</span></a>
+  <a href="/types"><i>◇</i><span>人格</span></a>
+  <a href="/compatibility"><i>♡</i><span>关系</span></a>
+  <a href="/pro"><i>★</i><span>Pro</span></a>
+  <a href="/accounts"><i>☺</i><span>账号</span></a>
+</nav>
+<script>(()=>{document.querySelectorAll('textarea[name="proof_note"]').forEach(ta=>{const min=Number(ta.getAttribute('minlength')||8);const hint=document.createElement('small');hint.className='proof-counter';const sync=()=>{const len=ta.value.trim().length;if(len>=min){hint.textContent=`✓ 已输入 ${len} 字（已满足至少 ${min} 字）`;hint.classList.add('ok');}else{hint.textContent=`已输入 ${len} 字，还差 ${min-len} 字（至少 ${min} 字）`;hint.classList.remove('ok');}};ta.after(hint);ta.addEventListener('input',sync);sync();});if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(()=>{});}})();</script></body></html>"#
 }
 
 fn encode_query_component(input: &str) -> String {
@@ -1218,6 +1297,250 @@ pub fn render_history_page(
     html
 }
 
+pub fn render_auth_page(
+    entitlement: &EntitlementSnapshot,
+    debug_code: bool,
+    next: &str,
+    ticket: Option<&str>,
+    notice: Option<&str>,
+    error: Option<&str>,
+) -> String {
+    let mut html = shell_start("MBTI | 手机号账号登录与跨端绑定", Some(entitlement));
+    html.push_str(r#"<main class="auth-shell"><div class="auth-card">"#);
+
+    if let Some(msg) = notice {
+        let text = match msg {
+            "logged_out" => "你已安全退出当前云端账号。",
+            "deleted" => "账号及云端同步数据已永久注销，手机号已释放。",
+            "need_login" => "请先登录手机号账号，再购买或绑定跨端 Pro 使用权。",
+            other => other,
+        };
+        html.push_str(&format!(
+            r#"<div class="notice-banner">{}</div>"#,
+            escape_html(text)
+        ));
+    }
+    if let Some(err) = error {
+        html.push_str(&format!(
+            r#"<div class="notice-banner warn">⚠ {}</div>"#,
+            escape_html(err)
+        ));
+    }
+
+    if entitlement.cloud_linked && ticket.is_none() {
+        let phone = if entitlement.phone_masked.is_empty() {
+            "已登录账号"
+        } else {
+            entitlement.phone_masked.as_str()
+        };
+        html.push_str(&format!(
+            r#"<p class="eyebrow">当前已登录</p>
+  <h1>你好，{}</h1>
+  <p>你的测评记录、关系簿、成长打卡与 Pro 使用权已在当前账号下自动启用跨端同步。</p>
+  <div class="hero-actions" style="margin-top:18px">
+    <a class="primary" href="{}">继续访问 →</a>
+    <a href="/accounts">前往档案与云同步</a>
+  </div>
+</div></main>"#,
+            escape_html(phone),
+            escape_html(next)
+        ));
+        html.push_str(shell_end());
+        return html;
+    }
+
+    if let Some(tk) = ticket.filter(|s| !s.trim().is_empty()) {
+        html.push_str(&format!(
+            r#"<p class="eyebrow">账号安全校验 · 必选步骤</p>
+  <h1>绑定手机号完成登录</h1>
+  <p>根据平台实名合规与跨端找回要求，使用邮箱或第三方登录后须绑定并验证有效手机号。若该手机号已注册账号，本次登录方式将自动合并到原账号下。</p>
+  <div id="auth-feedback" class="notice-banner" hidden></div>
+  <div id="debug-code-box" class="code-hint-banner" hidden></div>
+  <form id="bind-phone-form" class="form-grid" style="margin-top:16px">
+    <input type="hidden" name="ticket" value="{}">
+    <div class="form-field">
+      <label for="bind-phone-input">中国大陆手机号</label>
+      <input id="bind-phone-input" name="phone" type="tel" required placeholder="请输入 11 位手机号，如 13800138000">
+    </div>
+    <div class="form-field">
+      <label for="bind-code-input">短信验证码</label>
+      <div class="sms-row">
+        <input id="bind-code-input" name="code" inputmode="numeric" maxlength="6" required placeholder="6 位数字验证码">
+        <button type="button" id="send-bind-sms-btn">获取验证码</button>
+      </div>
+    </div>
+    <button class="primary" type="submit">验证并绑定手机号</button>
+  </form>
+  <p style="margin-top:14px;font-size:13px"><a href="/auth?next={}" style="color:var(--teal-dark);font-weight:700">← 返回重新选择登录方式</a></p>
+  <script>
+  (()=>{{
+    const nextUrl={:?};
+    const fb=document.getElementById('auth-feedback');
+    const dbg=document.getElementById('debug-code-box');
+    const showMsg=(msg,warn)=>{{fb.hidden=false;fb.textContent=msg;fb.className=warn?'notice-banner warn':'notice-banner';}};
+    const sendBtn=document.getElementById('send-bind-sms-btn');
+    sendBtn?.addEventListener('click',async()=>{{
+      const phone=document.getElementById('bind-phone-input').value.trim();
+      if(!phone){{showMsg('请先输入手机号',true);return;}}
+      sendBtn.disabled=true;
+      try{{
+        const res=await fetch('/api/auth/sms/send',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{phone,purpose:'bind_phone'}})}});
+        const data=await res.json();
+        if(!res.ok){{showMsg(data.message||'发送失败',true);sendBtn.disabled=false;return;}}
+        showMsg('短信验证码已发送，10 分钟内有效。',false);
+        if({}&&data.debug_code){{dbg.hidden=false;dbg.textContent='联调验证码：'+data.debug_code;}}
+        let sec=Number(data.retry_after_sec||data.cooldown_sec||60);
+        const timer=setInterval(()=>{{sec-=1;if(sec<=0){{clearInterval(timer);sendBtn.disabled=false;sendBtn.textContent='重新获取';}}else{{sendBtn.textContent=sec+'s';}}}},1000);
+      }}catch(_){{showMsg('网络请求失败',true);sendBtn.disabled=false;}}
+    }});
+    document.getElementById('bind-phone-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const ticket=e.target.ticket.value;
+      const phone=document.getElementById('bind-phone-input').value.trim();
+      const code=document.getElementById('bind-code-input').value.trim();
+      const res=await fetch('/api/auth/bind-phone',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{ticket,phone,code}})}});
+      const data=await res.json();
+      if(res.ok){{location.href=nextUrl;}}else{{showMsg(data.message||'绑定失败，请核对验证码',true);}}
+    }});
+  }})();
+  </script>
+</div></main>"#,
+            escape_html(tk),
+            encode_query_component(next),
+            next,
+            if debug_code { "true" } else { "false" }
+        ));
+        html.push_str(shell_end());
+        return html;
+    }
+
+    html.push_str(&format!(
+        r#"<p class="eyebrow">全端统一通行证 · 网页 / iOS / 安卓 / 平板 / 桌面</p>
+  <h1>登录或注册 MBTI 账号</h1>
+  <p>一个手机号通行全端，自动同步测评历史、关系簿、成长打卡与 Pro 使用权剩余天数。首次登录自动创建账号并可保留本机已有记录。</p>
+  <div class="auth-tabs" role="tablist">
+    <button type="button" class="auth-tab active" data-auth-tab="sms">手机号验证码</button>
+    <button type="button" class="auth-tab" data-auth-tab="pwd">密码登录</button>
+    <button type="button" class="auth-tab" data-auth-tab="email">邮箱登录</button>
+  </div>
+  <div id="auth-feedback" class="notice-banner" hidden></div>
+  <div id="debug-code-box" class="code-hint-banner" hidden></div>
+
+  <form id="sms-login-form" class="form-grid auth-panel" data-auth-panel="sms">
+    <div class="form-field">
+      <label for="sms-phone">手机号</label>
+      <input id="sms-phone" name="phone" type="tel" required placeholder="输入 11 位手机号（新号自动注册）">
+    </div>
+    <div class="form-field">
+      <label for="sms-code">短信验证码</label>
+      <div class="sms-row">
+        <input id="sms-code" name="code" inputmode="numeric" maxlength="6" required placeholder="6 位数字验证码">
+        <button type="button" id="send-login-sms-btn">获取验证码</button>
+      </div>
+    </div>
+    <button class="primary" type="submit">登录 / 注册</button>
+    <p style="margin:2px 0 0;font-size:12.5px">登录即代表同意 <a href="/terms" style="color:var(--teal-dark)">《服务条款》</a> 与 <a href="/privacy" style="color:var(--teal-dark)">《隐私政策》</a>。</p>
+  </form>
+
+  <form id="pwd-login-form" class="form-grid auth-panel" data-auth-panel="pwd" hidden>
+    <div class="form-field">
+      <label for="pwd-identifier">手机号或已绑定邮箱</label>
+      <input id="pwd-identifier" name="identifier" required placeholder="输入手机号或邮箱">
+    </div>
+    <div class="form-field">
+      <label for="pwd-secret">登录密码</label>
+      <input id="pwd-secret" name="password" type="password" required placeholder="请输入登录密码">
+    </div>
+    <button class="primary" type="submit">密码登录</button>
+    <p style="margin:2px 0 0;font-size:12.5px">尚未设置密码？请先使用「手机号验证码」登录，再到「档案与同步」中设置密码。</p>
+  </form>
+
+  <form id="email-login-form" class="form-grid auth-panel" data-auth-panel="email" hidden>
+    <div class="form-field">
+      <label for="email-addr">邮箱地址</label>
+      <input id="email-addr" name="email" type="email" required placeholder="name@example.com">
+    </div>
+    <div class="form-field">
+      <label for="email-pwd">密码（可选，首次邮箱入口将引导绑定手机号）</label>
+      <input id="email-pwd" name="password" type="password" placeholder="已绑邮箱可填密码，首次可留空">
+    </div>
+    <button class="primary" type="submit">继续并验证手机号</button>
+    <p style="margin:2px 0 0;font-size:12.5px">为保障实名合规与多端找回，所有新邮箱登录均须绑定有效手机号后才能启用会话。</p>
+  </form>
+
+  <div class="auth-divider">或使用其他方式</div>
+  <div class="hero-actions" style="justify-content:center">
+    <button type="button" id="wechat-hint-btn">微信扫码登录（需绑手机号）</button>
+    <a href="/">先以游客免费体验</a>
+  </div>
+  <script>
+  (()=>{{
+    const nextUrl={:?};
+    const dbgOn={};
+    const fb=document.getElementById('auth-feedback');
+    const dbg=document.getElementById('debug-code-box');
+    const showMsg=(msg,warn)=>{{fb.hidden=false;fb.textContent=msg;fb.className=warn?'notice-banner warn':'notice-banner';}};
+    document.querySelectorAll('[data-auth-tab]').forEach(btn=>btn.addEventListener('click',()=>{{
+      const target=btn.getAttribute('data-auth-tab');
+      document.querySelectorAll('[data-auth-tab]').forEach(b=>b.classList.toggle('active',b===btn));
+      document.querySelectorAll('[data-auth-panel]').forEach(p=>{{p.hidden=p.getAttribute('data-auth-panel')!==target;}});
+    }}));
+    const sendBtn=document.getElementById('send-login-sms-btn');
+    sendBtn?.addEventListener('click',async()=>{{
+      const phone=document.getElementById('sms-phone').value.trim();
+      if(!phone){{showMsg('请先输入手机号',true);return;}}
+      sendBtn.disabled=true;
+      try{{
+        const res=await fetch('/api/auth/sms/send',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{phone,purpose:'login'}})}});
+        const data=await res.json();
+        if(!res.ok){{showMsg(data.message||'验证码发送失败',true);sendBtn.disabled=false;return;}}
+        showMsg('验证码已发送，请注意查收。',false);
+        if(dbgOn&&data.debug_code){{dbg.hidden=false;dbg.textContent='测试环境验证码：'+data.debug_code;}}
+        let sec=Number(data.retry_after_sec||data.cooldown_sec||60);
+        const timer=setInterval(()=>{{sec-=1;if(sec<=0){{clearInterval(timer);sendBtn.disabled=false;sendBtn.textContent='重新获取';}}else{{sendBtn.textContent=sec+'s';}}}},1000);
+      }}catch(_){{showMsg('网络请求失败，请检查连接',true);sendBtn.disabled=false;}}
+    }});
+    document.getElementById('sms-login-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const phone=document.getElementById('sms-phone').value.trim();
+      const code=document.getElementById('sms-code').value.trim();
+      const res=await fetch('/api/auth/login/sms',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{phone,code}})}});
+      const data=await res.json();
+      if(res.ok){{location.href=nextUrl;}}else{{showMsg(data.message||'登录失败，请核对验证码',true);}}
+    }});
+    document.getElementById('pwd-login-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const identifier=document.getElementById('pwd-identifier').value.trim();
+      const password=document.getElementById('pwd-secret').value;
+      const res=await fetch('/api/auth/login/password',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{identifier,password}})}});
+      const data=await res.json();
+      if(res.ok){{location.href=nextUrl;}}else{{showMsg(data.message||'账号或密码错误',true);}}
+    }});
+    document.getElementById('email-login-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const email=document.getElementById('email-addr').value.trim();
+      const password=document.getElementById('email-pwd').value;
+      const res=await fetch('/api/auth/email/start',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email,password:password||''}})}});
+      const data=await res.json();
+      if(res.ok){{
+        if(data.next_step==='bind_phone'&&data.ticket){{
+          location.href='/auth?ticket='+encodeURIComponent(data.ticket)+'&next='+encodeURIComponent(nextUrl);
+        }}else{{location.href=nextUrl;}}
+      }}else{{showMsg(data.message||'邮箱验证失败',true);}}
+    }});
+    document.getElementById('wechat-hint-btn')?.addEventListener('click',()=>{{
+      showMsg('微信开放平台扫码登录请在生产环境配置 MBTI_WECHAT_APP_ID 后使用；回调同样须通过手机号绑定校验。',true);
+    }});
+  }})();
+  </script>
+</div></main>"#,
+        next,
+        if debug_code { "true" } else { "false" }
+    ));
+    html.push_str(shell_end());
+    html
+}
+
 pub fn render_accounts_page(
     snapshot: &AccountSnapshot,
     entitlement: &EntitlementSnapshot,
@@ -1225,12 +1548,12 @@ pub fn render_accounts_page(
     error: Option<&str>,
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
-    let mut html = shell_start("MBTI | 多档案管理与 JSON 备份恢复", Some(entitlement));
+    let mut html = shell_start("MBTI | 云端账号、跨端同步与本地档案", Some(entitlement));
     html.push_str(r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">离线优先与数据主权</p>
-  <h1>本地多档案管理与数据备份</h1>
-  <p>全部测评记录、草稿、亲友关系簿、团队工作区与成长观察日记均安全保存在本地设备中。单档案管理与全量 JSON 备份导出/恢复永久免费，Pro 专业版支持建立多个工作、生活或家人独立档案。</p>
+  <p class="eyebrow">跨端统一账号与数据主权</p>
+  <h1>账号中心、跨端同步与本地档案</h1>
+  <p>登录手机号账号即可在网页版、iOS、Android、平板和电脑端自动同步测评历史、亲友关系簿、团队工作区与 Pro 剩余天数；本地始终保留独立 SQLite 副本与永久免费 JSON 导出恢复。</p>
 </section>"#);
 
     if let Some(msg) = notice {
@@ -1238,6 +1561,7 @@ pub fn render_accounts_page(
             "renamed" => (false, "档案名称已更新。"),
             "deleted" => (false, "选定档案已安全删除。"),
             "restored" => (false, "JSON 备份已通过结构校验并成功导入！"),
+            "synced" => (false, "✓ 已完成本地与云端双向增量同步！"),
             "pro_limit" => (
                 true,
                 "免费体验版支持维护 1 个独立档案（含无限次测评与永久免费 JSON 备份）。升级 Pro 可新建多个工作、生活或伴侣独立档案。",
@@ -1259,6 +1583,162 @@ pub fn render_accounts_page(
             r#"<div class="notice-banner warn">⚠ {}</div>"#,
             escape_html(msg)
         ));
+    }
+
+    if entitlement.cloud_linked {
+        let phone = if entitlement.phone_masked.is_empty() {
+            "已绑定手机号"
+        } else {
+            entitlement.phone_masked.as_str()
+        };
+        let email = if entitlement.email.is_empty() {
+            "未绑定（可选）"
+        } else {
+            entitlement.email.as_str()
+        };
+        let pro_text = if is_pro {
+            format!("Pro 有效（剩余 {} 天）", entitlement.remaining_days)
+        } else {
+            "免费体验版".to_string()
+        };
+        html.push_str(&format!(
+            r#"<section class="cloud-account-card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <div>
+      <p class="eyebrow">云端账号已连接</p>
+      <h2 style="margin:0">手机号：{}</h2>
+    </div>
+    <div class="hero-actions">
+      <button type="button" class="primary" id="sync-now-btn">立即同步云端数据</button>
+      <form method="post" action="/api/auth/logout" id="logout-form" style="margin:0"><button type="submit">退出登录</button></form>
+    </div>
+  </div>
+  <div id="cloud-action-msg" class="notice-banner" hidden></div>
+  <div class="cloud-meta-grid">
+    <div class="cloud-meta-item"><small>账号 ID</small><b>{}</b></div>
+    <div class="cloud-meta-item"><small>绑定手机号</small><b>{}</b></div>
+    <div class="cloud-meta-item"><small>附加邮箱</small><b>{}</b></div>
+    <div class="cloud-meta-item"><small>当前权益</small><b>{}</b></div>
+  </div>
+  <div class="form-row">
+    <form id="bind-email-form" class="form-grid">
+      <div class="form-field">
+        <label for="extra-email-input">绑定 / 更换附加邮箱（可用于邮箱+密码登录）</label>
+        <div class="sms-row">
+          <input id="extra-email-input" name="email" type="email" required placeholder="name@example.com">
+          <button type="submit">保存邮箱</button>
+        </div>
+      </div>
+    </form>
+    <form id="set-pwd-form" class="form-grid">
+      <div class="form-field">
+        <label for="new-pwd-input">设置或修改登录密码（需短信验证）</label>
+        <div class="sms-row">
+          <input id="new-pwd-input" name="new_password" type="password" minlength="8" required placeholder="至少 8 位密码">
+          <button type="button" id="send-pwd-sms-btn">发验证短信</button>
+        </div>
+        <div class="sms-row" style="margin-top:6px">
+          <input id="pwd-sms-code" name="code" inputmode="numeric" maxlength="6" required placeholder="6 位短信验证码">
+          <button type="submit">确认设置密码</button>
+        </div>
+      </div>
+    </form>
+  </div>
+  <details class="danger-zone">
+    <summary>一键注销账号（永久清除云端记录并释放手机号）</summary>
+    <p style="margin:8px 0;font-size:13px">注销后，当前账号下所有云端同步记录、会话与未到期 Pro 时长将不可恢复清除，且该手机号可重新注册全新账号。</p>
+    <form id="delete-account-form" class="form-grid">
+      <div class="form-row">
+        <div class="form-field">
+          <label for="del-sms-code">短信验证码</label>
+          <div class="sms-row">
+            <input id="del-sms-code" name="code" inputmode="numeric" maxlength="6" required placeholder="6 位验证码">
+            <button type="button" id="send-del-sms-btn">获取验证码</button>
+          </div>
+        </div>
+        <div class="form-field">
+          <label for="del-confirm-phrase">确认口令（请输入：注销账号）</label>
+          <input id="del-confirm-phrase" name="confirm_phrase" required placeholder="注销账号">
+        </div>
+      </div>
+      <div><button type="submit" class="danger">确认永久注销账号</button></div>
+    </form>
+  </details>
+  <script>
+  (()=>{{
+    const msgBox=document.getElementById('cloud-action-msg');
+    const phone={:?};
+    const show=(m,w)=>{{msgBox.hidden=false;msgBox.textContent=m;msgBox.className=w?'notice-banner warn':'notice-banner';}};
+    document.getElementById('sync-now-btn')?.addEventListener('click',async()=>{{
+      const r=await fetch('/api/sync/now',{{method:'POST'}});
+      const d=await r.json();
+      if(r.ok){{show(`✓ 同步完成（上传 ${{d.pushed_count||0}} 条，拉取 ${{d.pulled_count||0}} 条）`,false);}}
+      else{{show(d.message||'同步失败',true);}}
+    }});
+    document.getElementById('logout-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      await fetch('/api/auth/logout',{{method:'POST'}});
+      location.href='/auth?notice=logged_out';
+    }});
+    document.getElementById('bind-email-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const email=document.getElementById('extra-email-input').value.trim();
+      const r=await fetch('/api/auth/email/bind',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email}})}});
+      const d=await r.json();
+      if(r.ok&&d.ok){{show('✓ 附加邮箱已绑定，刷新页面查看更新。',false);setTimeout(()=>location.reload(),700);}}
+      else{{show(d.message||'邮箱绑定失败',true);}}
+    }});
+    const sendPurpose=async purpose=>{{
+      const r=await fetch('/api/auth/sms/send',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{phone:'',use_session_phone:true,purpose}})}});
+      const d=await r.json();
+      if(r.ok){{show('验证码已发送至绑定手机。'+(d.debug_code?'（测试验证码：'+d.debug_code+'）':''),false);}}
+      else{{show(d.message||'请重新登录后操作',true);}}
+    }};
+    document.getElementById('send-pwd-sms-btn')?.addEventListener('click',()=>sendPurpose('reset_pwd'));
+    document.getElementById('set-pwd-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const new_password=document.getElementById('new-pwd-input').value;
+      const code=document.getElementById('pwd-sms-code').value.trim();
+      const r=await fetch('/api/auth/password/set',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{new_password,code}})}});
+      const d=await r.json();
+      if(r.ok&&d.ok){{show('✓ 登录密码已更新。',false);}}else{{show(d.message||'密码设置失败',true);}}
+    }});
+    document.getElementById('send-del-sms-btn')?.addEventListener('click',()=>sendPurpose('delete_account'));
+    document.getElementById('delete-account-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const code=document.getElementById('del-sms-code').value.trim();
+      const confirm_phrase=document.getElementById('del-confirm-phrase').value.trim();
+      const r=await fetch('/api/auth/delete-account',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{code,confirm_phrase}})}});
+      const d=await r.json();
+      if(r.ok&&d.ok){{location.href='/auth?notice=deleted';}}else{{show(d.message||'注销验证未通过',true);}}
+    }});
+    void phone;
+  }})();
+  </script>
+</section>"#,
+            escape_html(phone),
+            escape_html(if entitlement.user_id.is_empty() { "—" } else { entitlement.user_id.as_str() }),
+            escape_html(phone),
+            escape_html(email),
+            escape_html(&pro_text),
+            phone
+        ));
+    } else {
+        html.push_str(
+            r#"<section class="cloud-account-card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+    <div>
+      <p class="eyebrow">尚未登录云端账号（当前为本机游客模式）</p>
+      <h2 style="margin:0">登录后全端互通测评记录、关系簿与 Pro 权益</h2>
+      <p style="margin:6px 0 0">无需登录也可免费完成 40 题探索与全量 JSON 备份；登录后本机游客数据可无损合并入个人账号。</p>
+    </div>
+    <div class="hero-actions">
+      <a class="primary" href="/auth?next=/accounts">手机号登录 / 注册 →</a>
+      <a href="/pro">查看 Pro 权益</a>
+    </div>
+  </div>
+</section>"#,
+        );
     }
 
     html.push_str(r#"<div class="report-grid"><article class="card"><h2>已有本地档案</h2><div class="form-grid">"#);
@@ -3172,27 +3652,27 @@ pub fn render_pro_page(
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
     let next_target = next_path.unwrap_or("/pro");
-    let mut html = shell_start("MBTI Pro | 专业版权益与订阅中心", Some(entitlement));
+    let mut html = shell_start("MBTI Pro | 使用权开通与时长叠加中心", Some(entitlement));
     html.push_str(r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">MBTI Pro 会员权益</p>
-  <h1>MBTI Pro 专业版权益中心</h1>
-  <p>一次解锁全部深度测评、20 项子维度、荣格八维与阴影/Loop/Grip、84+ 细分职业库、96 专栏 576 节、256 组双向关系手册、无限关系簿、团队分析、90 天成长日记与 22 章 PDF/Word 导出。</p>
+  <p class="eyebrow">MBTI Pro 使用权 · 非自动续费 · 支持叠加购买</p>
+  <h1>MBTI Pro 专业版使用权</h1>
+  <p>纯时长权限购买，无自动续费、无连续扣费套路。开通后跨网页版、iOS、Android、平板与桌面全端通用：解锁 80–200+ 题递进校准、20 项子维度与荣格八维、84+ 细分职业库、96 专栏全集、256 组双向关系沟通、无限关系簿、团队分析与 22 章 PDF/Word 导出。</p>
 </section>"#);
 
     if let Some(code) = notice {
         let (is_warn, msg) = match code {
             "activated" => (
                 false,
-                "✓ Pro 专业版授权码验证通过，全部深度功能已立即解锁！",
+                "✓ Pro 使用权已成功激活/叠加，全部深度功能已立即生效！",
             ),
-            "restored_active" => (false, "✓ 权益状态已同步刷新，当前 Pro 专业版权益有效。"),
+            "restored_active" => (false, "✓ 权益状态已同步刷新，当前 Pro 使用权有效。"),
             "restored_expired" => (
                 true,
-                "当前 Pro 订阅已到期，历史测评与个人数据仍完整保留，续费后立即恢复深度功能。",
+                "当前 Pro 使用期已到期，历史测评与个人数据完整保留，续购天数即可继续使用。",
             ),
-            "restored_revoked" => (true, "原订单已退款或撤销，当前为免费体验版。"),
-            "restored_free" => (false, "已刷新权益状态：当前暂无有效 Pro 购买记录。"),
+            "restored_revoked" => (true, "原订单已退款撤销，对应时长已收回。"),
+            "restored_free" => (false, "已刷新权益状态：当前暂无有效 Pro 使用权。"),
             _ => (false, "权益状态已更新。"),
         };
         html.push_str(&format!(
@@ -3203,57 +3683,59 @@ pub fn render_pro_page(
 
     if let Some(err) = error {
         let msg = match err {
-            "unconfigured_pubkey" => {
-                "⚠ 当前部署未配置授权验证公钥，请通过系统配置或联系支持获取已签名版本。"
-            }
-            "expired_key" => "⚠ 该离线授权码已超出有效期限，请续费或使用新的有效授权码。",
-            "invalid_key" => {
-                "⚠ 授权码格式无效或签名校验未通过，请确认是否完整复制（含 MBTI-PRO- 前缀）。"
-            }
-            _ => "⚠ 无法完成激活操作，请检查后重试。",
+            "unconfigured_pubkey" => "⚠ 当前部署未配置兑换码验证公钥。",
+            "expired_key" => "⚠ 该兑换码已过期。",
+            "invalid_key" => "⚠ 兑换码格式无效或签名校验未通过（请确认完整 MBTI-PRO- 内容）。",
+            other => other,
         };
-        html.push_str(&format!(r#"<div class="notice-banner warn">{msg}</div>"#));
+        html.push_str(&format!(
+            r#"<div class="notice-banner warn">⚠ {}</div>"#,
+            escape_html(msg)
+        ));
     }
 
     if let Some(gate) = gate_code.and_then(gate_from_code) {
         if !is_pro {
             html.push_str(&format!(
-                r#"<div class="notice-banner">你正准备解锁：<b>{}</b> — 完成升级后将自动为你开启对应深度功能。</div>"#,
+                r#"<div class="notice-banner">你正准备解锁：<b>{}</b> — 购买任意 Pro 时长即可全端通用开启。</div>"#,
                 escape_html(gate.title())
             ));
         }
     }
 
     let expiry_display = match (is_pro, entitlement.expires_at) {
-        (true, None) => "永久有效".to_string(),
-        (_, Some(ts)) => format_unix_date(ts),
-        (false, None) => "—".to_string(),
+        (_, Some(ts)) => format!(
+            "{}（剩 {} 天）",
+            format_unix_date(ts),
+            entitlement.remaining_days
+        ),
+        (true, None) => "有效（离线/默认）".to_string(),
+        (false, None) => "尚未开通".to_string(),
     };
     let receipt_display = entitlement
         .receipt_ref
         .as_deref()
         .map(mask_receipt_ref)
         .unwrap_or_else(|| "—".to_string());
+    let account_label = if entitlement.phone_masked.is_empty() {
+        "未登录游客（建议先登录手机号绑定跨端权益）"
+    } else {
+        entitlement.phone_masked.as_str()
+    };
 
     html.push_str(&format!(
         r#"<section class="card">
   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
     <div>
-      <h2>当前权益状态：<span class="tier-pill {}">{}</span></h2>
+      <h2>当前状态：<span class="tier-pill {}">{}</span></h2>
       <p style="margin:6px 0 0">{}</p>
     </div>
     <div class="hero-actions">
-      <form method="post" action="/pro/restore" style="margin:0"><button type="submit">刷新 / 恢复购买状态</button></form>"#,
+      <form method="post" action="/pro/restore" style="margin:0"><button type="submit">刷新云端 / 本地权益</button></form>"#,
         entitlement.status.css_class(),
         entitlement.status.label(),
         escape_html(&entitlement.source),
     ));
-    if let Some(portal) = &config.customer_portal_url {
-        html.push_str(&format!(
-            r#"<a href="{}" target="_blank" rel="noopener noreferrer">管理订阅与账单 →</a>"#,
-            escape_html(portal)
-        ));
-    }
     if is_pro && next_target != "/pro" {
         html.push_str(&format!(
             r#"<a class="primary" href="{}">继续回到刚才的页面 →</a>"#,
@@ -3264,13 +3746,14 @@ pub fn render_pro_page(
         r#"</div>
   </div>
   <div class="pro-status-grid">
-    <div class="pro-stat"><small>当前方案</small><b>{}</b></div>
-    <div class="pro-stat"><small>激活渠道</small><b>{}</b></div>
-    <div class="pro-stat"><small>有效期</small><b>{}</b></div>
-    <div class="pro-stat"><small>凭证编号</small><b>{}</b></div>
+    <div class="pro-stat"><small>绑定账号</small><b>{}</b></div>
+    <div class="pro-stat"><small>当前档位</small><b>{}</b></div>
+    <div class="pro-stat"><small>激活渠道与到期</small><b>{} · {}</b></div>
+    <div class="pro-stat"><small>最新凭证</small><b>{}</b></div>
   </div>
 </section>
 <section class="plan-grid">"#,
+        escape_html(account_label),
         escape_html(plan_label(&entitlement.plan_code)),
         escape_html(provider_label(&entitlement.provider)),
         escape_html(&expiry_display),
@@ -3278,62 +3761,38 @@ pub fn render_pro_page(
     ));
 
     for plan in commercial_plans() {
-        let hi = if plan.code == "pro_lifetime" {
+        let hi = if plan.code == SKU_PASS_365D {
             " highlight"
         } else {
             ""
         };
-        let is_current_plan =
-            (plan.code == "free" && !is_pro) || (is_pro && entitlement.plan_code == plan.code);
         let cta_html = match plan.code {
-            "free" => {
-                if is_current_plan {
-                    r#"<span class="tier-pill tier-smooth">当前所在版本</span>"#.to_string()
-                } else {
-                    r#"<a href="/test?questions=40">继续使用 40 题体验</a>"#.to_string()
-                }
-            }
-            "pro_annual" => {
-                if is_current_plan {
-                    r#"<span class="tier-pill tier-pro">✓ 当前已订阅</span>"#.to_string()
-                } else if let Some(url) = &config.checkout_annual_url {
-                    format!(
-                        r#"<a class="primary" href="{}" target="_blank" rel="noopener noreferrer">开通 Pro 年度会员 ({}) →</a>"#,
-                        escape_html(url),
-                        escape_html(plan.price_display)
-                    )
-                } else {
-                    r##"<a class="primary" href="#license-activate">获取授权码激活年度版 ↓</a>"##
-                        .to_string()
-                }
-            }
-            _ => {
-                if is_current_plan {
-                    r#"<span class="tier-pill tier-pro">✓ 当前已永久买断</span>"#.to_string()
-                } else if let Some(url) = &config.checkout_lifetime_url {
-                    format!(
-                        r#"<a class="primary" href="{}" target="_blank" rel="noopener noreferrer">一次性买断终身版 ({}) →</a>"#,
-                        escape_html(url),
-                        escape_html(plan.price_display)
-                    )
-                } else {
-                    r##"<a class="primary" href="#license-activate">获取授权码激活终身版 ↓</a>"##
-                        .to_string()
-                }
-            }
+            "free" => r#"<a href="/test?questions=40">立即免费体验 40 题</a>"#.to_string(),
+            SKU_PASS_30D => format!(
+                r##"<button type="button" class="primary" data-pick-sku="{SKU_PASS_30D}">选择 30 天使用权 ({})</button>"##,
+                escape_html(plan.price_display)
+            ),
+            _ => format!(
+                r##"<button type="button" class="primary" data-pick-sku="{SKU_PASS_365D}">选择 365 天使用权 ({})</button>"##,
+                escape_html(plan.price_display)
+            ),
         };
         html.push_str(&format!(
             r#"<article class="plan-card{hi}">
-  <span class="tier-pill tier-pro">{}</span>
+  <span class="tier-pill {}">{}</span>
   <h3>{}</h3>
-  <div class="plan-price" data-store-price="{}">{} <small style="font-size:13px;color:var(--muted)">{}</small></div>
+  <div class="plan-price">{} <small style="font-size:13px;color:var(--muted)">{}</small></div>
   <p>{}</p>
   <ul style="flex:1">{}</ul>
   <div class="hero-actions" style="margin-top:8px">{cta_html}</div>
 </article>"#,
+            if plan.code == "free" {
+                "tier-free"
+            } else {
+                "tier-pro"
+            },
             escape_html(plan.badge),
             escape_html(plan.name),
-            plan.code,
             escape_html(plan.price_display),
             escape_html(plan.billing_note),
             escape_html(plan.summary),
@@ -3344,33 +3803,174 @@ pub fn render_pro_page(
         ));
     }
 
-    html.push_str(&format!(
-        r#"</section>
-<section id="license-activate" class="card">
-  <h2>使用离线签名授权码激活 Pro</h2>
-  <p>完成桌面或网页订单后，将收到的 <code>MBTI-PRO-...</code> 授权码粘贴至下方即可离线验证签名并永久写入当前设备（支持在无网络环境核验）。</p>
-  <form class="form-grid" method="post" action="/pro/activate" style="margin-top:12px">
-    <input type="hidden" name="next" value="{}">
+    let checkout_controls = if config.server_mode.is_public() && !entitlement.cloud_linked {
+        format!(
+            r#"<div class="notice-banner warn">为确保购买的 Pro 天数能绑定到你的个人账号并跨端通用，请先完成手机号登录。</div>
+  <div class="hero-actions" style="margin-top:12px">
+    <a class="primary" href="/auth?next={}">先手机号登录，再回来购买 →</a>
+  </div>"#,
+            encode_query_component("/pro")
+        )
+    } else {
+        r#"<div class="checkout-controls">
+    <label class="form-field" style="min-width:220px">
+      <span>选择购买时长</span>
+      <select id="checkout-sku">
+        <option value="pass_365d" selected>Pro 365 天使用权（¥39.9 / 份，最划算）</option>
+        <option value="pass_30d">Pro 30 天使用权（¥9.9 / 份）</option>
+      </select>
+    </label>
     <div class="form-field">
-      <label for="license-key-input">Pro 授权码</label>
-      <textarea id="license-key-input" name="license_key" required placeholder="粘贴完整授权码，例如：MBTI-PRO-..." style="min-height:76px"></textarea>
+      <span>购买份数（支持多次叠加）</span>
+      <div class="qty-stepper">
+        <button type="button" id="qty-dec">−</button>
+        <input id="checkout-qty" type="number" min="1" max="12" value="1" readonly>
+        <button type="button" id="qty-inc">+</button>
+      </div>
+    </div>
+    <div style="margin-left:auto;text-align:right">
+      <div style="font-size:12.5px;color:var(--muted)">本次叠加 <b id="summary-days">365</b> 天使用权</div>
+      <div style="font-size:24px;font-weight:800;color:var(--teal-dark)" id="summary-amount">¥39.90</div>
+    </div>
+  </div>
+  <div class="hero-actions">
+    <button type="button" class="pay-btn-alipay" id="btn-pay-alipay">支付宝支付</button>
+    <button type="button" class="pay-btn-wechat" id="btn-pay-wechat">微信支付</button>
+  </div>"#
+            .to_string()
+    };
+
+    html.push_str(&format!(
+        r##"</section>
+<section id="pro-checkout" class="checkout-box">
+  <h2>在线购买或叠加 Pro 使用权</h2>
+  <p>支持一次买 1–12 份，也可随时再次购买，天数会在你当前有效到期时间上直接向后叠加；完全不涉及自动续费扣款。</p>
+  {checkout_controls}
+</section>
+<div id="pay-modal-backdrop" class="pay-modal-backdrop" hidden>
+  <div class="pay-modal" role="dialog" aria-modal="true" aria-labelledby="pay-modal-title">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 id="pay-modal-title" style="margin:0">扫码或拉起支付</h3>
+      <button type="button" id="pay-modal-close">关闭</button>
+    </div>
+    <div id="pay-modal-meta" style="font-size:13px;color:var(--muted)"></div>
+    <div id="pay-qr-box" class="qr-box"></div>
+    <div id="pay-modal-status" class="notice-banner" style="margin:0">等待支付确认中（每 2 秒自动检测）...</div>
+    <div class="hero-actions" style="justify-content:center">
+      <a id="pay-open-link" class="primary" href="#" target="_blank" rel="noopener noreferrer" hidden>跳转到收银台 →</a>
+      {sandbox_btn}
+    </div>
+  </div>
+</div>
+<script>
+(()=>{{
+  const skuEl=document.getElementById('checkout-sku');
+  const qtyEl=document.getElementById('checkout-qty');
+  const daysEl=document.getElementById('summary-days');
+  const amtEl=document.getElementById('summary-amount');
+  const syncSummary=()=>{{
+    if(!skuEl||!qtyEl)return;
+    const isYear=skuEl.value==='pass_365d';
+    const q=Math.max(1,Math.min(12,Number(qtyEl.value||1)));
+    qtyEl.value=q;
+    daysEl.textContent=String(q*(isYear?{days_year}:{days_month}));
+    amtEl.textContent='¥'+((q*(isYear?3990:990))/100).toFixed(2);
+  }};
+  document.querySelectorAll('[data-pick-sku]').forEach(b=>b.addEventListener('click',()=>{{
+    if(skuEl){{skuEl.value=b.getAttribute('data-pick-sku');syncSummary();document.getElementById('pro-checkout')?.scrollIntoView({{behavior:'smooth'}});}}
+  }}));
+  skuEl?.addEventListener('change',syncSummary);
+  document.getElementById('qty-dec')?.addEventListener('click',()=>{{qtyEl.value=Math.max(1,Number(qtyEl.value)-1);syncSummary();}});
+  document.getElementById('qty-inc')?.addEventListener('click',()=>{{qtyEl.value=Math.min(12,Number(qtyEl.value)+1);syncSummary();}});
+  syncSummary();
+
+  const modal=document.getElementById('pay-modal-backdrop');
+  const qrBox=document.getElementById('pay-qr-box');
+  const meta=document.getElementById('pay-modal-meta');
+  const statusEl=document.getElementById('pay-modal-status');
+  const openLink=document.getElementById('pay-open-link');
+  const simBtn=document.getElementById('pay-sandbox-btn');
+  let activeOrder=null;
+  let pollTimer=null;
+  const closeModal=()=>{{modal.hidden=true;if(pollTimer){{clearInterval(pollTimer);pollTimer=null;}}}};
+  document.getElementById('pay-modal-close')?.addEventListener('click',closeModal);
+
+  const createOrder=async channel=>{{
+    const sku_code=skuEl.value;
+    const quantity=Number(qtyEl.value||1);
+    const res=await fetch('/api/pay/orders',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{sku_code,quantity,channel}})}});
+    const d=await res.json();
+    if(!res.ok||!d.order_no){{
+      if(res.status===401){{location.href='/auth?next=%2Fpro&notice=need_login';return;}}
+      alert(d.message||'创建订单失败');
+      return;
+    }}
+    activeOrder=d.order_no;
+    meta.textContent=`订单号：${{d.order_no}} · ¥${{(d.amount_fen/100).toFixed(2)}}（+${{d.grant_days}} 天）`;
+    qrBox.innerHTML=d.qr_svg||'<p style="padding:12px">请点击下方按钮前往收银台付款</p>';
+    if(d.pay_url){{openLink.hidden=false;openLink.href=d.pay_url;}}else{{openLink.hidden=true;}}
+    statusEl.textContent='等待支付完成中...';
+    statusEl.className='notice-banner';
+    modal.hidden=false;
+    if(pollTimer)clearInterval(pollTimer);
+    pollTimer=setInterval(async()=>{{
+      if(!activeOrder)return;
+      const r=await fetch('/api/pay/orders/'+encodeURIComponent(activeOrder));
+      const st=await r.json();
+      const orderStatus=st.order?.status||st.status;
+      if(orderStatus==='paid'){{
+        statusEl.textContent='✓ 支付已确认，权益已叠加，正在刷新页面...';
+        clearInterval(pollTimer);
+        setTimeout(()=>location.href='/pro?notice=activated',700);
+      }}
+    }},2000);
+  }};
+  document.getElementById('btn-pay-alipay')?.addEventListener('click',()=>createOrder('alipay_page'));
+  document.getElementById('btn-pay-wechat')?.addEventListener('click',()=>createOrder('wechat_native'));
+  simBtn?.addEventListener('click',async()=>{{
+    if(!activeOrder)return;
+    const r=await fetch('/api/pay/sandbox/complete',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{order_no:activeOrder}})}});
+    const d=await r.json();
+    if(r.ok&&d.ok){{
+      statusEl.textContent='✓ 模拟支付完成，正在刷新页面...';
+      setTimeout(()=>location.href='/pro?notice=activated',500);
+    }}else{{statusEl.textContent=d.message||'模拟支付失败';statusEl.className='notice-banner warn';}}
+  }});
+}})();
+</script>
+<details id="license-activate" class="card" style="margin-top:18px">
+  <summary style="cursor:pointer;font-weight:750;font-size:16px">我有礼品/线下兑换码（Ed25519 签名验证） ▾</summary>
+  <p style="margin-top:8px">将 <code>MBTI-PRO-...</code> 时长兑换码粘贴至下方，通过签名验证后将为当前账号叠加对应天数。</p>
+  <form class="form-grid" method="post" action="/pro/activate" style="margin-top:12px">
+    <input type="hidden" name="next" value="{next_esc}">
+    <div class="form-field">
+      <label for="license-key-input">Pro 时长兑换码</label>
+      <textarea id="license-key-input" name="license_key" required placeholder="粘贴完整兑换码，例如：MBTI-PRO-..." style="min-height:72px"></textarea>
     </div>
     <div class="hero-actions">
-      <button class="primary" type="submit">验证签名并立即激活 Pro</button>
+      <button class="primary" type="submit">验证并叠加天数</button>
     </div>
   </form>
-</section>
+</details>
 <section class="card" style="margin-top:18px">
-  <h2>Free 免费体验 vs Pro 专业版完整权益对照</h2>
+  <h2>免费版 vs Pro 使用权完整对比</h2>
   <div class="compare-table">
-    <div class="compare-row"><b>测评深度</b><p>免费：40 题核心探索 + 基础四维</p><p>Pro：80 / 120 / 200 题递进校准 + 10 万+ 无限持续探索</p></div>
-    <div class="compare-row"><b>报告深度</b><p>免费：核心画像、4 维、4 项子维度预览</p><p>Pro：全 20 项子维度（含反偏好）、荣格八维雷达与 5–8 阴影、Loop/Grip 脱困</p></div>
-    <div class="compare-row"><b>内容专栏与职业</b><p>免费：16 型总览、96 专栏前 2 节预览、84+ 职业列表</p><p>Pro：全 96 专题 576 节完整实操剧本、84+ 职业完整说明书与求职面试避坑</p></div>
-    <div class="compare-row"><b>关系与团队</b><p>免费：基础协调度与总分、关系簿限 2 人、团队四维预览</p><p>Pro：256 组双向交流/误解翻译/职场配合/5 场景/修复脚本、无限关系簿与 2–8 人团队保存</p></div>
-    <div class="compare-row"><b>档案、成长与导出</b><p>免费：1 个本地档案与永久免费全量 JSON 备份恢复</p><p>Pro：多角色独立档案、90 天打卡日记、22 章 PDF/Word 报告与 1080×1920 高清名片</p></div>
+    <div class="compare-row"><b>测评深度</b><p>免费：40 题探索 + 基础四维画像</p><p>Pro：80 / 120 / 200 题递进校准 + 持续探索</p></div>
+    <div class="compare-row"><b>报告深度</b><p>免费：核心画像、4 维、4 项子维度预览</p><p>Pro：20 项子维度、荣格八维雷达与阴影栈、Loop/Grip 脱困</p></div>
+    <div class="compare-row"><b>职业与专栏</b><p>免费：16 型图鉴、专栏前 2 节、职业列表</p><p>Pro：96 专栏 576 节完整指南、84+ 细分职业深度说明书</p></div>
+    <div class="compare-row"><b>关系与团队</b><p>免费：基础定级与总分、关系簿限 2 人</p><p>Pro：256 组双向沟通/误解翻译/修复脚本、无限关系簿、2–8 人团队</p></div>
+    <div class="compare-row"><b>账号、档案与导出</b><p>免费：1 个本机档案 + 全端手机号同步 + JSON 备份</p><p>Pro：多档案、90 天成长日记、22 章 PDF/Word 报告与高清名片</p></div>
   </div>
-</section>"#,
-        escape_html(next_target)
+</section>"##,
+        checkout_controls = checkout_controls,
+        sandbox_btn = if config.pay_sandbox {
+            r#"<button type="button" id="pay-sandbox-btn">模拟支付成功（测试环境）</button>"#
+        } else {
+            ""
+        },
+        days_year = DAYS_PASS_365D,
+        days_month = DAYS_PASS_30D,
+        next_esc = escape_html(next_target)
     ));
 
     if !transactions.is_empty() {
@@ -3400,13 +4000,13 @@ pub fn render_pro_page(
     html.push_str(r#"<section class="card" style="margin-top:18px">
   <h2>常见问题（FAQ）</h2>
   <div class="faq-list">
-    <details class="faq-item"><summary>1. 免费版和 Pro 到期后，我之前测过的报告和日记会丢失吗？</summary><p>绝对不会丢失。所有历史测评、观察日记、已保存的关系簿联系人均保留在你的本机数据库中，你随时可以浏览历史结果或通过全量 JSON 备份导出迁出，没有任何数据绑架。</p></details>
-    <details class="faq-item"><summary>2. Pro 年度会员与 Pro 终身买断版有什么区别？</summary><p>两者解锁的全部深度测评、内容专栏、职业库、关系手册与导出能力完全一致。年度会员适合先以较低年费持续使用；终身买断为一次性付费，后续不再扣费，包含持续更新的离线题库与内容升级。</p></details>
-    <details class="faq-item"><summary>3. 更换手机或重装系统后如何恢复 Pro 权益？</summary><p>在 iOS / Android 应用商店版，点击本页「刷新 / 恢复购买状态」即可通过 Apple / Google 账号自动恢复；使用离线授权码或桌面 Web 订单时，重新输入你的授权码或恢复订单记录即可。</p></details>
-    <details class="faq-item"><summary>4. 如何取消自动续费或申请退款？</summary><p>App Store 订阅可在系统「设置 → Apple ID → 订阅」中随时关闭自动续费；Google Play 订阅可在 Play 商店「付款与订阅 → 订阅」中取消。所有取消均至少在当前周期结束前 24 小时生效，完整规则见《服务条款》。</p></details>
+    <details class="faq-item"><summary>1. 会自动扣费或强制续费吗？</summary><p>绝对不会。我们只提供「30 天（¥9.9）」和「365 天（¥39.9）」两种纯时长使用权，没有连续包月/包年、也不会在到期时自动扣费。到期后可按需再买，所有个人历史记录永久保留。</p></details>
+    <details class="faq-item"><summary>2. 可以一次买多份、或者换新设备继续用吗？</summary><p>可以。多次购买（或单次买多份）会自动把天数叠加在当前到期时间之后。登录同一个手机号账号后，网页版、iOS、Android、平板和电脑端会自动同步你的全部数据与剩余 Pro 天数。</p></details>
+    <details class="faq-item"><summary>3. 不同平台的支付渠道有什么区别？</summary><p>网页版、Android 与桌面端支持支付宝与微信直连支付；iOS / iPadOS App 内按照 App Store 规则使用 Apple In-App Purchase 结算并直接绑定到你当前登录的平台账号（支持切换平台账号后用同一 Apple ID 再次下单）。</p></details>
+    <details class="faq-item"><summary>4. 到期或退款后数据会丢失吗？</summary><p>不会删除任何历史记录。到期后仅暂停 Pro 深度功能生成，过往报告、关系簿与打卡记录仍可查看并可免费导出 JSON 备份；如发生原路退款，对应订单增加的 Pro 天数将从有效期内扣减。</p></details>
   </div>
   <div class="disclosure-box">
-    <b>订阅与购买透明披露：</b>Pro 年度会员（¥98/年，或按所在地区商店货币结算）为自动续期订阅。除非在当前计费周期结束前至少 24 小时取消续订，否则系统将在周期结束前 24 小时内自动扣费续订一年。Pro 终身买断版（¥198）为一次性购买，无周期扣费。继续购买即表示你同意 <a href="/terms" style="color:var(--teal-dark);font-weight:850">《服务条款与自动续费规则》</a> 与 <a href="/privacy" style="color:var(--teal-dark);font-weight:850">《隐私政策与科学边界》</a>。
+    <b>购买透明说明：</b>Pro 30 天使用权（¥9.9）与 Pro 365 天使用权（¥39.9）均为一次性买断指定时长，无自动续订、到期不扣费。继续购买即表示同意 <a href="/terms" style="color:var(--teal-dark);font-weight:750">《服务与退款条款》</a> 与 <a href="/privacy" style="color:var(--teal-dark);font-weight:750">《隐私与科学边界》</a>。
   </div>
 </section>"#);
 
@@ -3414,7 +4014,7 @@ pub fn render_pro_page(
         html.push_str(&format!(
             r#"<section class="card" style="margin-top:18px">
   <h2>开发体验视角切换（已通过环境变量启用）</h2>
-  <p>当前环境允许在本地快速切换 Free / Pro 视角验证门禁展示；未开启该开关的公开商用包不展示此面板。</p>
+  <p>当前环境允许在本地快速切换 Free / Pro 视角验证门禁展示；未开启该开关的公开部署不展示此面板。</p>
   <div class="hero-actions" style="margin-top:12px">
     <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="pro"><button class="{}" type="submit">切换为 Pro 完整视角</button></form>
     <form method="post" action="/pro/mode" style="margin:0"><input type="hidden" name="tier" value="free"><button class="{}" type="submit">切换为 Free 免费体验视角</button></form>
@@ -3453,35 +4053,35 @@ pub fn render_privacy_page(
 ) -> String {
     let contact = support_email
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("请通过应用商店详情页或发行方公开联系渠道提交反馈");
-    let mut html = shell_start("MBTI | 隐私政策、离线数据主权与科学边界", Some(entitlement));
+        .unwrap_or("请通过应用内反馈入口或官网公开联系渠道提交请求");
+    let mut html = shell_start("MBTI | 隐私政策、跨端同步与科学边界", Some(entitlement));
     html.push_str(&format!(
         r#"<main class="content-page">
 <section class="content-intro">
   <p class="eyebrow">隐私政策与科学边界</p>
-  <h1>隐私政策、数据主权与科学使用边界</h1>
-  <p>面向公开应用商店与桌面分发的透明合规说明。请同时查阅 <a href="/terms" style="color:var(--teal-dark);font-weight:850">《服务条款、自动续费与退款协议》</a>。</p>
+  <h1>隐私政策、账号安全与科学使用边界</h1>
+  <p>面向全端用户公开透明的隐私、账号实名与科学应用边界声明。请同时查阅 <a href="/terms" style="color:var(--teal-dark);font-weight:850">《服务条款与退款说明》</a>。</p>
 </section>
 <section class="report-grid">
   <article class="card">
-    <h2>1. 离线优先与零追踪隐私承诺</h2>
+    <h2>1. 手机号实名账号与数据主权</h2>
     <ul>
-      <li>你的所有测评答卷、个人档案、亲友关系簿、团队成员、成长打卡与观察日记默认 100% 存储在本地设备中，不强制注册云账号，不向任何第三方广告商上传个人心理数据。</li>
-      <li>应用内不植入第三方行为埋点 SDK 或跨站追踪器；你可随时在「档案管理」页面导出全量明文 JSON 备份，或随时删除档案彻底清除本地数据（删除最后一个档案前需先确认或卸载清理）。</li>
-      <li>如你主动在移动端导出 PDF/Word/SVG/JSON 文件，系统仅调用操作系统标准分享面板交由你本人决定保存或发送去向。</li>
+      <li>你可以免登录免费体验 40 题探索与本机存储；若注册跨端云账号，系统要求绑定有效手机号（用于身份实名校验、账号安全找回与防刷风控），可选附加邮箱与微信登录同样须完成手机号绑定。</li>
+      <li>你在网页版、iOS、Android、平板和电脑端产生的数据经 HTTPS 加密同步至你本人账号隔离空间，绝不向任何第三方广告商出售或共享心理测评内容。</li>
+      <li>你可随时在「档案与同步」页面导出全量 JSON 备份，或通过短信验证执行「一键注销账号」，永久清除云端记录并立即释放绑定手机号。</li>
     </ul>
   </article>
   <article class="card">
     <h2>2. 心理测量方法论与科学使用边界</h2>
     <ul>
       <li>MBTI 四维、20 项子维度、荣格八维与跨场景稳态 -A/-T 用于个人自我觉察、职业路径探索、学习策略调整与人际沟通翻译。</li>
-      <li>本应用任何测评结果与建议均不构成临床心理诊断、精神医学评估、法律意见、医疗建议、投资财务建议，也不得作为企业招聘淘汰的单一硬性标准。</li>
-      <li>名人与作品角色分析仅作公开风格理解参考，不代表本人或版权方官方认证；关系协调度反映默认认知翻译成本与互补潜力，不预测任何现实关系成败。</li>
+      <li>本应用任何测评结果与建议均不构成临床心理诊断、精神医学评估、法律意见、医疗建议或投资建议，亦不得作为企业招聘淘汰的单一硬性标准。</li>
+      <li>名人与作品角色分析仅作公开风格理解参考，不代表本人或版权方官方认证；关系协调度仅反映沟通习惯差异，不预测现实关系成败。</li>
     </ul>
   </article>
   <article class="card wide">
-    <h2>3. 开源字体、权益凭据与联系支持</h2>
-    <p>本应用导出的 PDF 与 Word（DOCX）报告内嵌基于开源 SIL Open Font License 1.1 发布的 Noto Sans SC 中文字体裁剪子集，确保跨平台打开不缺字、不乱码。内购与授权验证仅在本机保留脱敏后的订单凭证与有效期状态。</p>
+    <h2>3. 开源字体、支付安全与联系支持</h2>
+    <p>导出文档内嵌基于 SIL Open Font License 1.1 的 Noto Sans SC 中文字体子集；支付均由支付宝、微信支付或 Apple StoreKit 官方通道处理，本站不留存你的银行卡或支付密码。</p>
     <p style="margin-top:8px"><b>隐私权利行使与售后联系：</b>{}</p>
   </article>
 </section></main>"#,
@@ -3494,38 +4094,38 @@ pub fn render_privacy_page(
 pub fn render_terms_page(entitlement: &EntitlementSnapshot, support_email: Option<&str>) -> String {
     let contact = support_email
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("请通过应用商店订单帮助入口或发行方联系渠道提交协助请求");
-    let mut html = shell_start("MBTI | 服务条款、自动续费与退款说明", Some(entitlement));
+        .unwrap_or("请通过购买渠道帮助入口或发行方联系渠道提交协助请求");
+    let mut html = shell_start("MBTI | 服务条款与退款说明", Some(entitlement));
     html.push_str(&format!(
         r#"<main class="content-page">
 <section class="content-intro">
-  <p class="eyebrow">服务条款与订阅协议</p>
-  <h1>服务条款、自动续费规则与退款说明</h1>
-  <p>使用本应用及开通 MBTI Pro 专业版权益前，请阅读以下核心商业与使用条款。</p>
+  <p class="eyebrow">服务条款与使用权协议</p>
+  <h1>服务条款、时长叠加规则与退款说明</h1>
+  <p>使用本平台账号或购买 MBTI Pro 使用权前，请仔细阅读以下透明条款。</p>
 </section>
 <section class="report-grid">
   <article class="card">
-    <h2>1. 免费服务与 Pro 专业版授权</h2>
+    <h2>1. 免费服务与 Pro 使用权方案</h2>
     <ul>
-      <li><b>免费体验版：</b>永久免费提供 40 题探索测评、16 型人格基础图鉴、256 组关系基础定级、最多 2 位关系簿记录、1 个本地档案及全量 JSON 备份恢复能力。</li>
-      <li><b>Pro 年度会员（¥98 / 年）：</b>自购买激活起一年内解锁全部深度测评、子维度与八维分析、96 专栏全量 576 节、84+ 职业深度说明书、256 组完整沟通修复脚本、多档案、无限关系簿、团队分析、90 天成长计划与 PDF/Word/名片导出。</li>
-      <li><b>Pro 终身买断版（¥198）：</b>一次性购买永久授予上述全部 Pro 本地专业能力使用权。</li>
+      <li><b>免费体验版：</b>永久免费开放 40 题探索测评、16 型人格基础图鉴、256 组关系基础定级、最多 2 位关系簿记录、1 个本机档案与全量 JSON 备份恢复。</li>
+      <li><b>Pro 30 天使用权（¥9.9）：</b>一次性购买授予 30 天全部 Pro 深度能力与全端云同步，不设自动续费。</li>
+      <li><b>Pro 365 天使用权（¥39.9）：</b>一次性购买授予 365 天全部 Pro 深度能力与全端云同步，不设自动续费；可多次购买直接向后叠加天数。</li>
     </ul>
   </article>
   <article class="card">
-    <h2>2. 自动续订与取消方式</h2>
+    <h2>2. 非续费到期与多端账号规则</h2>
     <ul>
-      <li>若你选择 Pro 年度自动续费订阅，费用将在确认购买时通过你选定的支付渠道（Apple App Store、Google Play 或网页结账渠道）扣除。</li>
-      <li>除非在当前计费周期届满前至少 24 小时关闭自动续费，否则订阅将自动续期一年，并在到期前 24 小时内扣款。</li>
-      <li>你可以随时前往 Apple 设备「设置 → Apple ID → 订阅」、Google Play「付款与订阅 → 订阅」或网页端订阅管理门户取消续费；取消后当前周期内仍享有完整 Pro 权益，到期后自动恢复为免费体验层，已有历史数据绝不删除。</li>
+      <li>所有 Pro 使用权到期后均不会自动扣费，系统自动切回免费体验层，历史报告、关系簿、团队与打卡数据完整保留不删。</li>
+      <li>通过网页版与 Android 端（支付宝 / 微信支付）购买的使用权直接计入当前登录账号，并在网页、iOS、Android、平板、电脑全端通用。</li>
+      <li>通过 iOS / iPadOS App Store 购买的 Apple 非续期商品将经后端验签后记入购买时登录的平台账号；同一交易凭据不可重复或跨账号领取。</li>
     </ul>
   </article>
   <article class="card wide">
-    <h2>3. 退款政策、使用限制与联系我们</h2>
+    <h2>3. 退款处理与合规限制</h2>
     <ul>
-      <li>通过 Apple App Store 或 Google Play 购买的订单，退款审核与原路退回均遵循对应应用商店官方退款规则；通过网页渠道或授权码购买的订单如发生退款撤销，系统将同步失效对应订单激活的 Pro 权益。</li>
-      <li>离线签名授权码仅限本人自有设备合理使用，不得公开倒卖、逆向传播或用于商业批量分发。</li>
-      <li>本软件结果仅作个人成长与沟通参考，不构成医疗、心理诊断、法律或招聘决策依据。相关事宜请联系：<b>{}</b> · 返回 <a href="/pro" style="color:var(--teal-dark);font-weight:850">Pro 权益中心</a> 或 <a href="/privacy" style="color:var(--teal-dark);font-weight:850">隐私政策</a>。</li>
+      <li>Apple App Store 订单退款遵循 Apple 官方退款政策；支付宝与微信支付订单退款由原支付渠道退回；任一渠道退款成功后，系统将在对应账号剩余有效期内扣回对应订单赋予的天数。</li>
+      <li>兑换码仅限本人合理使用，严禁批量抓取、恶意刷短信验证码、接口攻击或商业倒卖。</li>
+      <li>联系支持：<b>{}</b> · 返回 <a href="/pro" style="color:var(--teal-dark);font-weight:850">Pro 权益中心</a> 或 <a href="/privacy" style="color:var(--teal-dark);font-weight:850">隐私政策</a>。</li>
     </ul>
   </article>
 </section></main>"#,

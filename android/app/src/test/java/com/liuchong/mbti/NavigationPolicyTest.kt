@@ -21,6 +21,7 @@ class NavigationPolicyTest {
     }
 
     @Test fun coldStartRestoresOnlyKnownApplicationRoutes() {
+        assertEquals("/auth?next=%2Fpro", NavigationPolicy.sanitizeRestorePath("/auth?next=%2Fpro"))
         assertEquals("/test?questions=120#q=37", NavigationPolicy.sanitizeRestorePath("/test?questions=120#q=37"))
         assertEquals("/report/intp-abc123", NavigationPolicy.sanitizeRestorePath("/report/intp-abc123"))
         assertEquals("/careers", NavigationPolicy.sanitizeRestorePath("/careers"))
@@ -36,18 +37,23 @@ class NavigationPolicyTest {
         assertEquals("/", NavigationPolicy.sanitizeRestorePath("/unknown/legacy-page"))
     }
 
-    @Test fun parsesOnlyValidBillingActions() {
+    @Test fun parsesOnlySafeExternalPaymentUrls() {
         assertEquals(
-            BillingAction.Purchase("pro_annual"),
-            NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=pro_annual")
+            "https://openapi.alipay.com/gateway.do?order=1",
+            NavigationPolicy.parsePayLaunchUrl("mbti-pay://launch?url=https%3A%2F%2Fopenapi.alipay.com%2Fgateway.do%3Forder%3D1")
         )
         assertEquals(
-            BillingAction.Purchase("pro_lifetime"),
-            NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=pro_lifetime")
+            "weixin://wap/pay?prepayid=wx123",
+            NavigationPolicy.parsePayLaunchUrl("mbti-pay://launch?url=weixin%3A%2F%2Fwap%2Fpay%3Fprepayid%3Dwx123")
         )
-        assertEquals(BillingAction.Restore, NavigationPolicy.parseBillingAction("mbti-billing://restore"))
-        assertEquals(BillingAction.Manage, NavigationPolicy.parseBillingAction("mbti-billing://manage"))
-        assertNull(NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=free"))
-        assertNull(NavigationPolicy.parseBillingAction("https://evil.example/purchase"))
+        assertNull(NavigationPolicy.parsePayLaunchUrl("mbti-pay://launch?url=javascript%3Aalert(1)"))
+        assertNull(NavigationPolicy.parsePayLaunchUrl("https://evil.example/launch?url=alipays://test"))
+        assertTrue(NavigationPolicy.isSyncActionUrl("mbti-sync://now"))
+    }
+
+    @Test fun mapsScreenWidthToViewportTier() {
+        assertEquals("compact", NavigationPolicy.viewportTierForWidthDp(412))
+        assertEquals("medium", NavigationPolicy.viewportTierForWidthDp(720))
+        assertEquals("expanded", NavigationPolicy.viewportTierForWidthDp(1024))
     }
 }

@@ -49,10 +49,10 @@ targets:
           export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
           cd "$SRCROOT/.."
           if [ "${PLATFORM_NAME}" = "iphonesimulator" ]; then
-            cargo rustc --release --target aarch64-apple-ios-sim --lib -- --crate-type staticlib
+            cargo rustc --release --target aarch64-apple-ios-sim --lib --no-default-features --features client-sync -- --crate-type staticlib
             SRC_LIB="$SRCROOT/../target/aarch64-apple-ios-sim/release/libmbti.a"
           else
-            cargo rustc --release --target aarch64-apple-ios --lib -- --crate-type staticlib
+            cargo rustc --release --target aarch64-apple-ios --lib --no-default-features --features client-sync -- --crate-type staticlib
             SRC_LIB="$SRCROOT/../target/aarch64-apple-ios/release/libmbti.a"
           fi
           mkdir -p "$SRCROOT/Generated"

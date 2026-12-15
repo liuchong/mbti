@@ -5,18 +5,10 @@ object RustBridge {
         System.loadLibrary("mbti")
     }
 
-    external fun startServer(dataDirectory: String): Int
+    external fun startServer(dataDirectory: String, cloudBaseUrl: String): Int
     external fun stopServer()
     external fun verifyPdfExport(): Int
-    external fun syncEntitlement(
-        provider: String,
-        planCode: String,
-        productId: String,
-        receiptRef: String,
-        purchasedAt: Long,
-        expiresAt: Long,
-        autoRenew: Boolean
-    ): Int
-
-    external fun clearStoreEntitlement(provider: String, reason: String): Int
+    external fun syncNow(): Int
+    external fun hasCloudSession(): Int
+    external fun clearCloudSession(): Int
 }

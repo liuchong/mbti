@@ -1,0 +1,47 @@
+services:
+  mbti:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - mbti_data:/data
+    environment:
+      MBTI_SERVER_MODE: "public"
+      MBTI_ADDR: "0.0.0.0:8080"
+      MBTI_DATA_DIR: "/data"
+      MBTI_PUBLIC_BASE_URL: "https://mbti.example.com"
+      MBTI_SESSION_SECRET: "${MBTI_SESSION_SECRET:?set a 32+ char random secret}"
+      MBTI_SUPPORT_EMAIL: "support@example.com"
+
+      # 短信网关（sandbox 仅测试用，生产请切换为 aliyun 等真实网关）
+      MBTI_SMS_PROVIDER: "${MBTI_SMS_PROVIDER:-sandbox}"
+      MBTI_SMS_ACCESS_KEY: "${MBTI_SMS_ACCESS_KEY:-}"
+      MBTI_SMS_SECRET_KEY: "${MBTI_SMS_SECRET_KEY:-}"
+      MBTI_SMS_SIGN_NAME: "${MBTI_SMS_SIGN_NAME:-}"
+      MBTI_SMS_TEMPLATE_CODE: "${MBTI_SMS_TEMPLATE_CODE:-}"
+
+      # 微信开放平台与微信支付 V3（Web / Android）
+      MBTI_WECHAT_APP_ID: "${MBTI_WECHAT_APP_ID:-}"
+      MBTI_WECHAT_APP_SECRET: "${MBTI_WECHAT_APP_SECRET:-}"
+      MBTI_WECHAT_MCH_ID: "${MBTI_WECHAT_MCH_ID:-}"
+      MBTI_WECHAT_API_V3_KEY: "${MBTI_WECHAT_API_V3_KEY:-}"
+      MBTI_WECHAT_SERIAL_NO: "${MBTI_WECHAT_SERIAL_NO:-}"
+      MBTI_WECHAT_PRIVATE_KEY_PEM: "${MBTI_WECHAT_PRIVATE_KEY_PEM:-}"
+      MBTI_WECHAT_PLATFORM_PUB_PEM: "${MBTI_WECHAT_PLATFORM_PUB_PEM:-}"
+
+      # 支付宝 RSA2（Web / Android）
+      MBTI_ALIPAY_APP_ID: "${MBTI_ALIPAY_APP_ID:-}"
+      MBTI_ALIPAY_PRIVATE_KEY_PEM: "${MBTI_ALIPAY_PRIVATE_KEY_PEM:-}"
+      MBTI_ALIPAY_PUBLIC_KEY_PEM: "${MBTI_ALIPAY_PUBLIC_KEY_PEM:-}"
+
+      # Apple App Store StoreKit 2 验签与 Ed25519 兑换码
+      MBTI_APPLE_BUNDLE_ID: "${MBTI_APPLE_BUNDLE_ID:-com.liuchong.mbti}"
+      MBTI_APPLE_PUBKEY_PEM: "${MBTI_APPLE_PUBKEY_PEM:-}"
+      MBTI_LICENSE_PUBKEY_HEX: "${MBTI_LICENSE_PUBKEY_HEX:-}"
+      MBTI_LICENSE_SIGNING_KEY_HEX: "${MBTI_LICENSE_SIGNING_KEY_HEX:-}"
+
+volumes:
+  mbti_data:

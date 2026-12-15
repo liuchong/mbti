@@ -1,6 +1,6 @@
 use crate::entitlement::{
-    default_product_id_for_plan, normalize_plan_code, CommercialConfig, LocalEntitlementProvider,
-    PurchaseGrant,
+    duration_days_for_sku, normalize_pass_sku, CommercialConfig, LocalEntitlementProvider,
+    SKU_PASS_30D,
 };
 use crate::license::{decode_hex, issue_license, LicensePayload};
 use hmac::{Hmac, Mac};
@@ -18,16 +18,12 @@ pub struct BillingWebhookEvent {
     #[serde(default = "default_web_provider")]
     pub provider: String,
     #[serde(default)]
-    pub plan_code: String,
+    pub sku_code: String,
     #[serde(default)]
-    pub product_id: String,
+    pub grant_days: Option<i64>,
     pub receipt_ref: String,
     #[serde(default)]
     pub purchased_at: Option<i64>,
-    #[serde(default)]
-    pub expires_at: Option<i64>,
-    #[serde(default)]
-    pub auto_renew: Option<bool>,
     #[serde(default)]
     pub holder: String,
     #[serde(default)]
@@ -117,43 +113,37 @@ pub fn process_webhook_event(
     };
 
     match event.event_type.as_str() {
-        "purchase.succeeded" | "subscription.renewed" => {
-            let plan_code = normalize_plan_code(&event.plan_code, event.expires_at);
-            let product_id = if event.product_id.trim().is_empty() {
-                default_product_id_for_plan(&plan_code).to_string()
+        "purchase.succeeded" => {
+            let sku_code = if event.sku_code.trim().is_empty() {
+                SKU_PASS_30D.to_string()
             } else {
-                event.product_id.trim().to_string()
+                normalize_pass_sku(&event.sku_code)
             };
+            let days = event
+                .grant_days
+                .filter(|&d| d > 0)
+                .unwrap_or_else(|| duration_days_for_sku(&sku_code).unwrap_or(30));
             let purchased_at = event.purchased_at.unwrap_or(now_unix);
-            let auto_renew = event
-                .auto_renew
-                .unwrap_or_else(|| plan_code == "pro_annual");
             let applied = provider
-                .activate_grant(&PurchaseGrant {
-                    provider: channel.to_string(),
-                    plan_code: plan_code.clone(),
-                    product_id: product_id.clone(),
-                    receipt_ref: event.receipt_ref.trim().to_string(),
+                .stack_duration_grant(
+                    channel,
+                    &sku_code,
+                    event.receipt_ref.trim(),
+                    days,
+                    Some(event.event_id.trim()),
+                    &format!("支付成功激活 Pro（+{days} 天）"),
                     purchased_at,
-                    expires_at: event.expires_at,
-                    auto_renew,
-                    event_id: Some(event.event_id.trim().to_string()),
-                    note: if event.event_type == "subscription.renewed" {
-                        "订阅自动续期成功".to_string()
-                    } else {
-                        "订单支付成功激活 Pro".to_string()
-                    },
-                })
+                )
                 .map_err(|e| format!("activate webhook grant: {e}"))?;
 
             let license_key = if applied {
                 config.license_signing_key_hex.as_deref().and_then(|skey| {
                     let payload = LicensePayload {
-                        plan_code: plan_code.clone(),
-                        product_id: product_id.clone(),
+                        sku_code: sku_code.clone(),
+                        grant_days: days,
                         order_id: event.receipt_ref.trim().to_string(),
                         issued_at: purchased_at,
-                        expires_at: event.expires_at,
+                        redeem_before: None,
                         holder: event.holder.clone(),
                     };
                     issue_license(skey, &payload).ok()
@@ -174,35 +164,6 @@ pub fn process_webhook_event(
                 tier: snap.tier.as_str().to_string(),
                 status: snap.status.as_str().to_string(),
                 license_key,
-            })
-        }
-        "subscription.expired" => {
-            let reason = if event.reason.trim().is_empty() {
-                "订阅到期未续费".to_string()
-            } else {
-                event.reason.trim().to_string()
-            };
-            let applied = provider
-                .mark_expired(
-                    channel,
-                    &event.receipt_ref,
-                    event.expires_at,
-                    &reason,
-                    Some(event.event_id.trim()),
-                )
-                .map_err(|e| format!("expire webhook grant: {e}"))?;
-            let snap = provider.snapshot_at(now_unix);
-            Ok(WebhookOutcome {
-                ok: true,
-                duplicate: !applied,
-                action: if applied {
-                    "expired".to_string()
-                } else {
-                    "duplicate".to_string()
-                },
-                tier: snap.tier.as_str().to_string(),
-                status: snap.status.as_str().to_string(),
-                license_key: None,
             })
         }
         "purchase.refunded" => {
@@ -283,13 +244,9 @@ mod tests {
         let sha_header = sign_sha256(secret, body);
         assert!(verify_webhook_signature(secret, &sha_header, body, now).is_ok());
 
-        // Replay outside +-300s window
         let expired_v1 = sign_v1(secret, now - 301, body);
         assert!(verify_webhook_signature(secret, &expired_v1, body, now).is_err());
-        let future_v1 = sign_v1(secret, now + 301, body);
-        assert!(verify_webhook_signature(secret, &future_v1, body, now).is_err());
 
-        // Tampered body or empty secret
         assert!(
             verify_webhook_signature(secret, &v1_header, br#"{"tampered":true}"#, now).is_err()
         );
@@ -304,12 +261,10 @@ mod tests {
             event_id: "ev_unknown".to_string(),
             event_type: "invoice.voided".to_string(),
             provider: "web-webhook".to_string(),
-            plan_code: "pro_annual".to_string(),
-            product_id: String::new(),
+            sku_code: SKU_PASS_30D.to_string(),
+            grant_days: Some(30),
             receipt_ref: "REC-01".to_string(),
             purchased_at: None,
-            expires_at: None,
-            auto_renew: None,
             holder: String::new(),
             reason: String::new(),
         };

@@ -16,8 +16,8 @@ use crate::content::{
 };
 use crate::entitlement::{
     commercial_plans, format_unix_date, mask_receipt_ref, plan_label, provider_label,
-    CommercialConfig, EntitlementSnapshot, FeatureGate, PlanTier, FREE_ACCOUNT_LIMIT,
-    FREE_CIRCLE_LIMIT,
+    CommercialConfig, EntitlementSnapshot, FeatureGate, PlanTier, DAYS_PASS_30D, DAYS_PASS_365D,
+    FREE_ACCOUNT_LIMIT, FREE_CIRCLE_LIMIT, SKU_PASS_30D, SKU_PASS_365D,
 };
 use crate::export::escape_html;
 use crate::server::ClientPlatform;
@@ -457,6 +457,216 @@ pub fn render_history_page(
     )
 }
 
+pub fn render_auth_page(
+    _platform: ClientPlatform,
+    entitlement: &EntitlementSnapshot,
+    debug_code: bool,
+    next: &str,
+    ticket: Option<&str>,
+    notice: Option<&str>,
+    error: Option<&str>,
+) -> String {
+    let mut body = app_heading(
+        "统一通行证",
+        if ticket.is_some() {
+            "绑定手机号完成登录"
+        } else {
+            "手机号登录与跨端同步"
+        },
+        "一个手机号通行网页、iOS、Android、平板与电脑，自动同步数据与 Pro 天数。",
+    );
+
+    if let Some(msg) = notice {
+        let text = match msg {
+            "logged_out" => "你已安全退出当前云端账号。",
+            "deleted" => "账号已永久注销，手机号已释放。",
+            "need_login" => "请先登录手机号账号后再开通 Pro 使用权。",
+            other => other,
+        };
+        body.push_str(&format!(
+            r#"<div class="native-notice">{}</div>"#,
+            escape_html(text)
+        ));
+    }
+    if let Some(err) = error {
+        body.push_str(&format!(
+            r#"<div class="native-notice warn">⚠ {}</div>"#,
+            escape_html(err)
+        ));
+    }
+
+    if entitlement.cloud_linked && ticket.is_none() {
+        let phone = if entitlement.phone_masked.is_empty() {
+            "已登录账号"
+        } else {
+            entitlement.phone_masked.as_str()
+        };
+        body.push_str(&format!(
+            r#"<div class="native-cloud-card"><b>当前已登录：{}</b><p style="margin:6px 0 12px;font-size:12px;color:var(--muted)">云端数据与 Pro 时长已关联到此手机号。</p><a class="native-primary" style="margin:0" href="{}">继续访问 →</a></div>"#,
+            escape_html(phone),
+            escape_html(next)
+        ));
+        return render_page(
+            "账号登录",
+            "home",
+            Some(r#"<div class="native-history-bar"><a href="/accounts">‹ 档案</a><span>已登录</span></div>"#.to_string()),
+            vec![AppPane::new("账号", body)],
+        );
+    }
+
+    if let Some(tk) = ticket.filter(|s| !s.trim().is_empty()) {
+        body.push_str(&format!(
+            r#"<div id="app-auth-fb" class="native-notice" hidden></div>
+<div id="app-auth-dbg" class="native-code-hint" hidden></div>
+<form id="app-bind-form" class="native-filter-form">
+  <input type="hidden" name="ticket" value="{}">
+  <label style="font-size:12px;font-weight:800">输入 11 位手机号</label>
+  <input id="app-bind-phone" type="tel" required placeholder="如 13800138000">
+  <div class="native-sms-row">
+    <input id="app-bind-code" inputmode="numeric" maxlength="6" required placeholder="6 位短信验证码">
+    <button type="button" class="native-secondary" id="app-send-bind">获取验证码</button>
+  </div>
+  <button class="native-primary" type="submit" style="margin-top:6px">验证并完成登录</button>
+</form>
+<a class="native-secondary" style="width:100%" href="/auth?next={}">← 重新选择登录方式</a>
+<script>
+(()=>{{
+  const nextUrl={:?};
+  const dbgOn={};
+  const fb=document.getElementById('app-auth-fb');
+  const dbg=document.getElementById('app-auth-dbg');
+  const show=(m,w)=>{{fb.hidden=false;fb.textContent=m;fb.className=w?'native-notice warn':'native-notice';}};
+  const btn=document.getElementById('app-send-bind');
+  btn?.addEventListener('click',async()=>{{
+    const phone=document.getElementById('app-bind-phone').value.trim();
+    if(!phone){{show('请先输入手机号',true);return;}}
+    btn.disabled=true;
+    const r=await fetch('/api/auth/sms/send',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{phone,purpose:'bind_phone'}})}});
+    const d=await r.json();
+    if(!r.ok){{show(d.message||'发送失败',true);btn.disabled=false;return;}}
+    show('验证码已发送，请注意查收。',false);
+    if(dbgOn&&d.debug_code){{dbg.hidden=false;dbg.textContent='测试验证码：'+d.debug_code;}}
+    let s=Number(d.retry_after_sec||d.cooldown_sec||60);
+    const t=setInterval(()=>{{s-=1;if(s<=0){{clearInterval(t);btn.disabled=false;btn.textContent='重发';}}else{{btn.textContent=s+'s';}}}},1000);
+  }});
+  document.getElementById('app-bind-form')?.addEventListener('submit',async e=>{{
+    e.preventDefault();
+    const ticket=e.target.ticket.value;
+    const phone=document.getElementById('app-bind-phone').value.trim();
+    const code=document.getElementById('app-bind-code').value.trim();
+    const r=await fetch('/api/auth/bind-phone',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{ticket,phone,code}})}});
+    const d=await r.json();
+    if(r.ok){{location.href=nextUrl;}}else{{show(d.message||'绑定失败',true);}}
+  }});
+}})();
+</script>"#,
+            escape_html(tk),
+            encode_query_component(next),
+            next,
+            if debug_code { "true" } else { "false" }
+        ));
+        return render_page(
+            "绑定手机号",
+            "home",
+            Some(r#"<div class="native-history-bar"><a href="/auth">‹ 返回</a><span>必选手机号校验</span></div>"#.to_string()),
+            vec![AppPane::new("绑定手机", body)],
+        );
+    }
+
+    body.push_str(&format!(
+        r#"<div class="native-auth-tabs">
+  <button type="button" class="native-auth-tab active" data-app-tab="sms">验证码登录</button>
+  <button type="button" class="native-auth-tab" data-app-tab="pwd">密码登录</button>
+  <button type="button" class="native-auth-tab" data-app-tab="email">邮箱入口</button>
+</div>
+<div id="app-auth-fb" class="native-notice" hidden></div>
+<div id="app-auth-dbg" class="native-code-hint" hidden></div>
+<form id="app-sms-form" class="native-filter-form native-auth-panel" data-app-panel="sms">
+  <input id="app-sms-phone" type="tel" required placeholder="11 位手机号（新号码自动注册）">
+  <div class="native-sms-row">
+    <input id="app-sms-code" inputmode="numeric" maxlength="6" required placeholder="6 位短信验证码">
+    <button type="button" class="native-secondary" id="app-send-sms">获取验证码</button>
+  </div>
+  <button class="native-primary" type="submit" style="margin-top:4px">登录 / 注册</button>
+</form>
+<form id="app-pwd-form" class="native-filter-form native-auth-panel" data-app-panel="pwd" hidden>
+  <input id="app-pwd-id" required placeholder="手机号或已绑邮箱">
+  <input id="app-pwd-sec" type="password" required placeholder="登录密码">
+  <button class="native-primary" type="submit" style="margin-top:4px">密码登录</button>
+</form>
+<form id="app-email-form" class="native-filter-form native-auth-panel" data-app-panel="email" hidden>
+  <input id="app-email-addr" type="email" required placeholder="邮箱地址">
+  <input id="app-email-pwd" type="password" placeholder="密码（首次入口留空，下一步绑手机）">
+  <button class="native-primary" type="submit" style="margin-top:4px">继续并验证手机号</button>
+</form>
+<div class="native-storage-note"><b>隐私与登录说明</b><p>不登录也可完整免费使用本机 40 题与单档案存储；登录后可将本机游客记录合并至个人云账号。查看 <a href="/privacy" style="color:var(--teal-dark)">隐私政策</a></p></div>
+<script>
+(()=>{{
+  const nextUrl={:?};
+  const dbgOn={};
+  const fb=document.getElementById('app-auth-fb');
+  const dbg=document.getElementById('app-auth-dbg');
+  const show=(m,w)=>{{fb.hidden=false;fb.textContent=m;fb.className=w?'native-notice warn':'native-notice';}};
+  document.querySelectorAll('[data-app-tab]').forEach(b=>b.addEventListener('click',()=>{{
+    const t=b.getAttribute('data-app-tab');
+    document.querySelectorAll('[data-app-tab]').forEach(x=>x.classList.toggle('active',x===b));
+    document.querySelectorAll('[data-app-panel]').forEach(p=>{{p.hidden=p.getAttribute('data-app-panel')!==t;}});
+  }}));
+  const btn=document.getElementById('app-send-sms');
+  btn?.addEventListener('click',async()=>{{
+    const phone=document.getElementById('app-sms-phone').value.trim();
+    if(!phone){{show('请先输入手机号',true);return;}}
+    btn.disabled=true;
+    const r=await fetch('/api/auth/sms/send',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{phone,purpose:'login'}})}});
+    const d=await r.json();
+    if(!r.ok){{show(d.message||'发送失败',true);btn.disabled=false;return;}}
+    show('验证码已发送。',false);
+    if(dbgOn&&d.debug_code){{dbg.hidden=false;dbg.textContent='测试验证码：'+d.debug_code;}}
+    let s=Number(d.retry_after_sec||d.cooldown_sec||60);
+    const t=setInterval(()=>{{s-=1;if(s<=0){{clearInterval(t);btn.disabled=false;btn.textContent='重发';}}else{{btn.textContent=s+'s';}}}},1000);
+  }});
+  document.getElementById('app-sms-form')?.addEventListener('submit',async e=>{{
+    e.preventDefault();
+    const phone=document.getElementById('app-sms-phone').value.trim();
+    const code=document.getElementById('app-sms-code').value.trim();
+    const r=await fetch('/api/auth/login/sms',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{phone,code}})}});
+    const d=await r.json();
+    if(r.ok){{location.href=nextUrl;}}else{{show(d.message||'登录失败',true);}}
+  }});
+  document.getElementById('app-pwd-form')?.addEventListener('submit',async e=>{{
+    e.preventDefault();
+    const identifier=document.getElementById('app-pwd-id').value.trim();
+    const password=document.getElementById('app-pwd-sec').value;
+    const r=await fetch('/api/auth/login/password',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{identifier,password}})}});
+    const d=await r.json();
+    if(r.ok){{location.href=nextUrl;}}else{{show(d.message||'登录失败',true);}}
+  }});
+  document.getElementById('app-email-form')?.addEventListener('submit',async e=>{{
+    e.preventDefault();
+    const email=document.getElementById('app-email-addr').value.trim();
+    const password=document.getElementById('app-email-pwd').value;
+    const r=await fetch('/api/auth/email/start',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email,password:password||''}})}});
+    const d=await r.json();
+    if(r.ok){{
+      if(d.next_step==='bind_phone'&&d.ticket){{
+        location.href='/auth?ticket='+encodeURIComponent(d.ticket)+'&next='+encodeURIComponent(nextUrl);
+      }}else{{location.href=nextUrl;}}
+    }}else{{show(d.message||'校验失败',true);}}
+  }});
+}})();
+</script>"#,
+        next,
+        if debug_code { "true" } else { "false" }
+    ));
+
+    render_page(
+        "登录 / 注册",
+        "home",
+        Some(r#"<div class="native-history-bar"><a href="/accounts">‹ 档案</a><span>手机号跨端账号</span></div>"#.to_string()),
+        vec![AppPane::new("账号登录", body)],
+    )
+}
+
 // ==================== Accounts & JSON Backup ====================
 pub fn render_accounts_page(
     snapshot: &AccountSnapshot,
@@ -466,15 +676,16 @@ pub fn render_accounts_page(
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
     let mut body = app_heading(
-        "本地档案",
-        "用户档案与数据备份",
-        "单档案与全量 JSON 备份永久免费；Pro 专业版支持多个工作、生活或伴侣独立档案。",
+        "云账号与档案",
+        "跨端同步与本地档案",
+        "登录手机号即可跨设备同步全部测评与 Pro 天数；本地始终保有独立数据库与全量 JSON 备份。",
     );
     if let Some(msg) = notice {
         let (is_warn, text) = match msg {
             "renamed" => (false, "档案名称已更新。"),
             "deleted" => (false, "选定档案已安全删除。"),
             "restored" => (false, "JSON 备份已校验并成功恢复。"),
+            "synced" => (false, "✓ 已完成云端增量同步。"),
             "pro_limit" => (
                 true,
                 "免费体验版支持维护 1 个独立档案（含无限次测评与永久免费 JSON 备份）。升级 Pro 可新建多个独立档案。",
@@ -496,6 +707,126 @@ pub fn render_accounts_page(
             r#"<div class="native-notice warn">⚠ {}</div>"#,
             escape_html(msg)
         ));
+    }
+
+    if entitlement.cloud_linked {
+        let phone = if entitlement.phone_masked.is_empty() {
+            "已绑定手机号"
+        } else {
+            entitlement.phone_masked.as_str()
+        };
+        let email = if entitlement.email.is_empty() {
+            "未绑定"
+        } else {
+            entitlement.email.as_str()
+        };
+        let pro_label = if is_pro {
+            format!("Pro 剩 {} 天", entitlement.remaining_days)
+        } else {
+            "免费版".to_string()
+        };
+        body.push_str(&format!(
+            r#"<section class="native-cloud-card">
+  <header>
+    <div><span class="native-badge tier-pro">已登录云账号</span><b style="display:block;margin-top:4px;font-size:15px">{}</b></div>
+    <span class="native-badge {}">{}</span>
+  </header>
+  <p style="margin:6px 0 10px;font-size:11.5px;color:var(--muted)">附加邮箱：{}</p>
+  <div id="app-cloud-msg" class="native-notice" hidden></div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+    <button type="button" class="native-primary" id="app-sync-now" style="margin:0">立即同步云端</button>
+    <button type="button" class="native-secondary" id="app-logout-btn">退出登录</button>
+  </div>
+  <details style="margin-top:10px">
+    <summary style="font-size:12px;font-weight:800;color:var(--teal-dark);cursor:pointer">绑定邮箱 / 设置登录密码 ▾</summary>
+    <form id="app-bind-email-form" class="native-filter-form" style="margin-top:8px">
+      <div class="native-sms-row">
+        <input id="app-extra-email" type="email" required placeholder="附加邮箱（可选）">
+        <button type="submit" class="native-secondary">保存邮箱</button>
+      </div>
+    </form>
+    <form id="app-set-pwd-form" class="native-filter-form">
+      <div class="native-sms-row">
+        <input id="app-new-pwd" type="password" minlength="8" required placeholder="新密码（至少 8 位）">
+        <button type="button" class="native-secondary" id="app-send-pwd-sms">发短信</button>
+      </div>
+      <div class="native-sms-row">
+        <input id="app-pwd-code" inputmode="numeric" maxlength="6" required placeholder="6 位验证码">
+        <button type="submit" class="native-secondary">确认设密码</button>
+      </div>
+    </form>
+  </details>
+  <details class="native-danger-zone">
+    <summary>一键注销云端账号（永久清除并释放手机号）</summary>
+    <p style="margin:6px 0;font-size:11px;color:var(--muted)">注销后云端数据与剩余 Pro 天数将被永久清除。</p>
+    <form id="app-del-form" class="native-filter-form" style="margin:0">
+      <div class="native-sms-row">
+        <input id="app-del-code" inputmode="numeric" maxlength="6" required placeholder="短信验证码">
+        <button type="button" class="native-secondary" id="app-send-del-sms">发验证码</button>
+      </div>
+      <input id="app-del-phrase" required placeholder="输入口令：注销账号">
+      <button type="submit" class="native-secondary" style="color:#dc2626;border-color:#fecaca">确认永久注销账号</button>
+    </form>
+  </details>
+  <script>
+  (()=>{{
+    const box=document.getElementById('app-cloud-msg');
+    const show=(m,w)=>{{box.hidden=false;box.textContent=m;box.className=w?'native-notice warn':'native-notice';}};
+    document.getElementById('app-sync-now')?.addEventListener('click',async()=>{{
+      const r=await fetch('/api/sync/now',{{method:'POST'}});
+      const d=await r.json();
+      if(r.ok){{show(`✓ 同步完成（+${{d.pushed_count||0}} / ↓${{d.pulled_count||0}}）`,false);}}else{{show(d.message||'同步失败',true);}}
+    }});
+    document.getElementById('app-logout-btn')?.addEventListener('click',async()=>{{
+      await fetch('/api/auth/logout',{{method:'POST'}});
+      location.href='/auth?notice=logged_out';
+    }});
+    document.getElementById('app-bind-email-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const email=document.getElementById('app-extra-email').value.trim();
+      const r=await fetch('/api/auth/email/bind',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email}})}});
+      const d=await r.json();
+      if(r.ok&&d.ok){{show('✓ 附加邮箱已绑定',false);}}else{{show(d.message||'失败',true);}}
+    }});
+    const sendP=async p=>{{
+      const r=await fetch('/api/auth/sms/send',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{phone:'',use_session_phone:true,purpose:p}})}});
+      const d=await r.json();
+      if(r.ok){{show('验证码已发送'+(d.debug_code?'（测试：'+d.debug_code+'）':''),false);}}else{{show(d.message||'失败',true);}}
+    }};
+    document.getElementById('app-send-pwd-sms')?.addEventListener('click',()=>sendP('reset_pwd'));
+    document.getElementById('app-set-pwd-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const new_password=document.getElementById('app-new-pwd').value;
+      const code=document.getElementById('app-pwd-code').value.trim();
+      const r=await fetch('/api/auth/password/set',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{new_password,code}})}});
+      const d=await r.json();
+      if(r.ok&&d.ok){{show('✓ 密码已更新',false);}}else{{show(d.message||'失败',true);}}
+    }});
+    document.getElementById('app-send-del-sms')?.addEventListener('click',()=>sendP('delete_account'));
+    document.getElementById('app-del-form')?.addEventListener('submit',async e=>{{
+      e.preventDefault();
+      const code=document.getElementById('app-del-code').value.trim();
+      const confirm_phrase=document.getElementById('app-del-phrase').value.trim();
+      const r=await fetch('/api/auth/delete-account',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{code,confirm_phrase}})}});
+      const d=await r.json();
+      if(r.ok&&d.ok){{location.href='/auth?notice=deleted';}}else{{show(d.message||'验证失败',true);}}
+    }});
+  }})();
+  </script>
+</section>"#,
+            escape_html(phone),
+            if is_pro { "tier-pro" } else { "tier-free" },
+            escape_html(&pro_label),
+            escape_html(email),
+        ));
+    } else {
+        body.push_str(
+            r#"<section class="native-cloud-card">
+  <b>当前为本机游客模式（未绑定云端账号）</b>
+  <p style="margin:6px 0 10px;font-size:11.5px;color:var(--muted)">登录手机号即可跨端同步记录与 Pro 使用权，本机现有测评数据可无损合并入账号。</p>
+  <a class="native-primary" style="margin:0" href="/auth?next=/accounts">手机号登录 / 注册 →</a>
+</section>"#,
+        );
     }
     body.push_str("<div class=\"native-account-list\">");
     let can_delete = snapshot.accounts.len() > 1;
@@ -2049,7 +2380,7 @@ fn gate_from_code(code: &str) -> Option<FeatureGate> {
 pub fn render_pro_page(
     platform: ClientPlatform,
     entitlement: &EntitlementSnapshot,
-    _config: &CommercialConfig,
+    config: &CommercialConfig,
     transactions: &[EntitlementTransaction],
     notice: Option<&str>,
     error: Option<&str>,
@@ -2057,22 +2388,35 @@ pub fn render_pro_page(
     gate_code: Option<&str>,
 ) -> String {
     let is_pro = entitlement.tier == PlanTier::Pro;
+    let is_ios = platform == ClientPlatform::Ios;
     let next_target = next_path.unwrap_or("/pro");
-    let mut body = app_heading("Pro 会员权益", "Pro 专业版权益中心", &entitlement.source);
+    let mut body = app_heading(
+        "Pro 使用权",
+        "MBTI Pro 使用权中心",
+        "纯时长权益购买 · 非自动续费 · 跨端同步有效天数。",
+    );
 
     if let Some(code) = notice {
         let (is_warn, msg) = match code {
-            "activated" => (false, "✓ Pro 专业版权益已激活，全部深度功能已立即解锁！"),
-            "restored_active" => (false, "✓ 购买状态已刷新，当前 Pro 专业版权益有效。"),
+            "activated" => (false, "✓ Pro 使用权已成功叠加激活！"),
+            "restored_active" => (false, "✓ 已刷新权益：当前 Pro 使用权有效。"),
             "restored_expired" => (
                 true,
-                "当前 Pro 订阅已到期，历史记录与个人数据仍完整保留，续费后立即恢复。",
+                "当前 Pro 使用期已到期，历史测评与数据完整保留，续购天数即可继续。",
             ),
-            "restored_revoked" => (true, "原购买已退款或撤销，当前已切回免费体验版。"),
-            "restored_free" => (false, "已刷新购买状态：当前账号暂无有效 Pro 已购项目。"),
-            "billing_cancelled" => (false, "已取消本次购买流程。"),
-            "billing_pending" => (false, "购买已提交处理，付款确认后将自动解锁 Pro。"),
-            "billing_error" => (true, "暂未完成商店结算，请确认商店账号已登录或稍后再试。"),
+            "restored_revoked" => (true, "对应订单已退款，权益天数已相应扣回。"),
+            "restored_free" => (false, "已刷新权益：当前账号暂无有效 Pro 时长。"),
+            "billing_cancelled" => (false, "已取消本次支付操作。"),
+            "billing_pending" => (false, "订单处理中，付款确认后将自动叠加天数。"),
+            "billing_need_login" => (
+                true,
+                "请先登录手机号账号后再发起购买，以确保天数记入你的平台账号。",
+            ),
+            "billing_conflict" => (
+                true,
+                "该 Apple 交易凭据已绑定至其他平台账号，不可重复或跨账号领取。",
+            ),
+            "billing_error" => (true, "暂未完成校验或网络连接异常，请稍后重试。"),
             _ => (false, "权益状态已更新。"),
         };
         body.push_str(&format!(
@@ -2083,12 +2427,15 @@ pub fn render_pro_page(
 
     if let Some(err) = error {
         let msg = match err {
-            "unconfigured_pubkey" => "⚠ 当前版本未配置离线授权验证公钥，请通过商店内购开通。",
-            "expired_key" => "⚠ 该授权码已超过有效期限，请更换有效授权码或续费。",
-            "invalid_key" => "⚠ 授权码格式无效或签名未通过校验，请核对后重试。",
-            _ => "⚠ 无法完成激活操作，请重试。",
+            "unconfigured_pubkey" => "⚠ 当前版本未配置签名验证公钥。",
+            "expired_key" => "⚠ 该兑换码已超出兑换期限。",
+            "invalid_key" => "⚠ 兑换码格式无效或校验失败。",
+            other => other,
         };
-        body.push_str(&format!(r#"<div class="native-notice warn">{msg}</div>"#));
+        body.push_str(&format!(
+            r#"<div class="native-notice warn">⚠ {}</div>"#,
+            escape_html(msg)
+        ));
     }
 
     if let Some(gate) = gate_code.and_then(gate_from_code) {
@@ -2101,23 +2448,33 @@ pub fn render_pro_page(
     }
 
     let expiry_display = match (is_pro, entitlement.expires_at) {
-        (true, None) => "永久有效".to_string(),
-        (_, Some(ts)) => format_unix_date(ts),
-        (false, None) => "—".to_string(),
+        (_, Some(ts)) => format!(
+            "{}（剩 {} 天）",
+            format_unix_date(ts),
+            entitlement.remaining_days
+        ),
+        (true, None) => "有效".to_string(),
+        (false, None) => "未开通".to_string(),
     };
     let receipt_display = entitlement
         .receipt_ref
         .as_deref()
         .map(mask_receipt_ref)
         .unwrap_or_else(|| "—".to_string());
+    let account_label = if entitlement.phone_masked.is_empty() {
+        "未登录游客"
+    } else {
+        entitlement.phone_masked.as_str()
+    };
 
     body.push_str(&format!(
         r#"<div class="native-pro-status">
-  <div><small>当前状态</small><b><span class="native-badge {}">{}</span></b></div>
-  <div><small>激活方案</small><b>{}</b></div>
+  <div><small>当前账号 / 状态</small><b>{} · <span class="native-badge {}">{}</span></b></div>
+  <div><small>当前档位</small><b>{}</b></div>
   <div><small>渠道 / 有效期</small><b>{} · {}</b></div>
   <div><small>凭证编号</small><b>{}</b></div>
 </div>"#,
+        escape_html(account_label),
         entitlement.status.css_class(),
         entitlement.status.label(),
         escape_html(plan_label(&entitlement.plan_code)),
@@ -2133,76 +2490,208 @@ pub fn render_pro_page(
         ));
     }
 
-    if platform.is_app() {
+    body.push_str(
+        r#"<form method="post" action="/pro/restore" style="margin:0 0 10px"><button class="native-secondary" style="width:100%" type="submit">刷新云端与已购权益状态</button></form>"#,
+    );
+
+    if is_ios {
+        if !entitlement.cloud_linked && config.cloud_base_url.is_some() {
+            body.push_str(&format!(
+                r#"<div class="native-lock-card"><b>请先登录平台手机号账号再购买</b><p>在 iOS 上通过 Apple 购买的 30 天 / 365 天使用权将绑定至你当前登录的平台账号（支持同 Apple ID 在切换账号后分别独立购买）。</p><a class="native-primary" style="margin:0" href="/auth?next={}">先去登录手机号账号 →</a></div>"#,
+                encode_query_component("/pro")
+            ));
+        }
+        for plan in commercial_plans() {
+            let hi = if plan.code == SKU_PASS_365D {
+                " highlight"
+            } else {
+                ""
+            };
+            let action_btn = match plan.code {
+                "free" => {
+                    r#"<span class="native-badge tier-smooth">当前默认基础版</span>"#.to_string()
+                }
+                SKU_PASS_30D | SKU_PASS_365D => {
+                    if !entitlement.cloud_linked && config.cloud_base_url.is_some() {
+                        format!(
+                            r#"<a class="native-secondary" style="width:100%;margin-top:8px" href="/auth?next={}">登录后通过 Apple 购买（{}）</a>"#,
+                            encode_query_component("/pro"),
+                            escape_html(plan.price_display)
+                        )
+                    } else {
+                        format!(
+                            r#"<a class="native-primary" style="margin:10px 0 0" href="mbti-billing://purchase?sku={}">通过 Apple 购买（{}）→</a>"#,
+                            plan.code,
+                            escape_html(plan.price_display)
+                        )
+                    }
+                }
+                _ => String::new(),
+            };
+            body.push_str(&format!(
+                "<article class=\"native-plan-card{hi}\"><header><b>{}</b><strong data-store-price=\"{}\">{}</strong></header><p style=\"margin:4px 0 8px;font-size:11px;color:var(--muted)\"><b>{}</b> · {}</p><ul class=\"native-list\">{}</ul>{action_btn}</article>",
+                escape_html(plan.name),
+                plan.code,
+                escape_html(plan.price_display),
+                escape_html(plan.billing_note),
+                escape_html(plan.summary),
+                plan.highlights.iter().map(|h| format!("<li>{}</li>", escape_html(h))).collect::<String>(),
+            ));
+        }
         body.push_str(
-            r#"<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
-  <a class="native-secondary" href="mbti-billing://restore">恢复已购项目</a>
-  <a class="native-secondary" href="mbti-billing://manage">管理商店订阅</a>
+            r#"<div class="native-disclosure">
+  <b>Apple App Store 购买说明：</b>Pro 30 天使用权（¥9.9）与 Pro 365 天使用权（¥39.9）均为非续期时长商品，不涉及自动续费扣款；到期后自动恢复免费层且历史记录保留。查看 <a href="/terms" style="color:var(--teal-dark);font-weight:850">《服务与退款条款》</a> · <a href="/privacy" style="color:var(--teal-dark);font-weight:850">《隐私政策》</a>
 </div>"#,
         );
     } else {
-        body.push_str(
-            r#"<form method="post" action="/pro/restore" style="margin:0 0 8px"><button class="native-secondary" style="width:100%" type="submit">刷新权益状态</button></form>"#,
-        );
-    }
+        for plan in commercial_plans() {
+            let hi = if plan.code == SKU_PASS_365D {
+                " highlight"
+            } else {
+                ""
+            };
+            let btn = match plan.code {
+                "free" => {
+                    r#"<span class="native-badge tier-smooth">基础版已包含</span>"#.to_string()
+                }
+                SKU_PASS_30D | SKU_PASS_365D => format!(
+                    r#"<button type="button" class="native-primary" style="width:100%;margin-top:8px" data-app-pick-sku="{}">选择本方案（{}）</button>"#,
+                    plan.code,
+                    escape_html(plan.price_display)
+                ),
+                _ => String::new(),
+            };
+            body.push_str(&format!(
+                "<article class=\"native-plan-card{hi}\"><header><b>{}</b><strong>{}</strong></header><p style=\"margin:4px 0 8px;font-size:11px;color:var(--muted)\"><b>{}</b> · {}</p><ul class=\"native-list\">{}</ul>{btn}</article>",
+                escape_html(plan.name),
+                escape_html(plan.price_display),
+                escape_html(plan.billing_note),
+                escape_html(plan.summary),
+                plan.highlights.iter().map(|h| format!("<li>{}</li>", escape_html(h))).collect::<String>(),
+            ));
+        }
 
-    for plan in commercial_plans() {
-        let hi = if plan.code == "pro_lifetime" {
-            " highlight"
+        if !entitlement.cloud_linked && config.cloud_base_url.is_some() {
+            body.push_str(&format!(
+                r#"<div class="native-lock-card"><b>请先登录手机号账号后再下单</b><p>登录统一手机号后，在手机端开通的天数将同步至网页、平板及所有设备。</p><a class="native-primary" style="margin:0" href="/auth?next={}">手机号登录 / 注册 →</a></div>"#,
+                encode_query_component("/pro")
+            ));
         } else {
-            ""
-        };
-        let is_current_plan =
-            (plan.code == "free" && !is_pro) || (is_pro && entitlement.plan_code == plan.code);
-        let action_btn = match plan.code {
-            "free" => {
-                if is_current_plan {
-                    r#"<span class="native-badge tier-smooth">当前所在版本</span>"#.to_string()
+            body.push_str(&format!(
+                r##"<section id="app-checkout" class="native-cloud-card" style="margin-top:12px">
+  <b>叠加购买 Pro 使用权（支持支付宝 / 微信）</b>
+  <div class="native-filter-form" style="margin:8px 0">
+    <select id="app-sku-select">
+      <option value="pass_365d" selected>Pro 365 天使用权（¥39.9 / 份）</option>
+      <option value="pass_30d">Pro 30 天使用权（¥9.9 / 份）</option>
+    </select>
+  </div>
+  <div class="native-qty-row">
+    <div><b style="font-size:13px">购买份数（叠加）</b><br><small style="color:var(--muted)">合计 +<span id="app-sum-days">{days_year}</span> 天 · <strong id="app-sum-amt" style="color:var(--teal-dark)">¥39.90</strong></small></div>
+    <div class="native-qty-stepper">
+      <button type="button" id="app-qty-dec">−</button>
+      <input id="app-qty-val" type="number" value="1" min="1" max="12" readonly>
+      <button type="button" id="app-qty-inc">+</button>
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+    <button type="button" class="native-primary native-pay-alipay" id="app-pay-alipay" style="margin:0">支付宝支付</button>
+    <button type="button" class="native-primary native-pay-wechat" id="app-pay-wechat" style="margin:0">微信支付</button>
+  </div>
+</section>
+<div id="app-qr-modal" class="native-qr-modal" hidden>
+  <div class="native-qr-card">
+    <div style="display:flex;justify-content:space-between;align-items:center"><b>完成支付叠加 Pro 天数</b><button type="button" id="app-qr-close" class="native-secondary" style="min-height:32px">关闭</button></div>
+    <div id="app-qr-meta" style="font-size:12px;color:var(--muted)"></div>
+    <div id="app-qr-box" class="native-qr-box"></div>
+    <div id="app-qr-status" class="native-notice" style="margin:0">等待付款确认...</div>
+    <a id="app-qr-launch" class="native-primary" style="margin:0" href="#" hidden>拉起支付 App 完成付款 →</a>
+    {sandbox_btn}
+  </div>
+</div>
+<script>
+(()=>{{
+  const sku=document.getElementById('app-sku-select');
+  const qty=document.getElementById('app-qty-val');
+  const dEl=document.getElementById('app-sum-days');
+  const aEl=document.getElementById('app-sum-amt');
+  const sync=()=>{{
+    if(!sku||!qty)return;
+    const yr=sku.value==='pass_365d';
+    const q=Math.max(1,Math.min(12,Number(qty.value||1)));
+    qty.value=q;
+    dEl.textContent=String(q*(yr?{days_year}:{days_month}));
+    aEl.textContent='¥'+((q*(yr?3990:990))/100).toFixed(2);
+  }};
+  document.querySelectorAll('[data-app-pick-sku]').forEach(b=>b.addEventListener('click',()=>{{
+    sku.value=b.getAttribute('data-app-pick-sku');sync();
+    document.getElementById('app-checkout')?.scrollIntoView({{behavior:'smooth'}});
+  }}));
+  sku?.addEventListener('change',sync);
+  document.getElementById('app-qty-dec')?.addEventListener('click',()=>{{qty.value=Math.max(1,Number(qty.value)-1);sync();}});
+  document.getElementById('app-qty-inc')?.addEventListener('click',()=>{{qty.value=Math.min(12,Number(qty.value)+1);sync();}});
+  sync();
+  const modal=document.getElementById('app-qr-modal');
+  const meta=document.getElementById('app-qr-meta');
+  const qrBox=document.getElementById('app-qr-box');
+  const stEl=document.getElementById('app-qr-status');
+  const launchEl=document.getElementById('app-qr-launch');
+  let orderNo=null,timer=null;
+  document.getElementById('app-qr-close')?.addEventListener('click',()=>{{modal.hidden=true;if(timer)clearInterval(timer);}});
+  const create=async channel=>{{
+    const res=await fetch('/api/pay/orders',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{sku_code:sku.value,quantity:Number(qty.value||1),channel}})}});
+    const d=await res.json();
+    if(!res.ok||!d.order_no){{
+      if(res.status===401){{location.href='/auth?next=%2Fpro&notice=need_login';return;}}
+      alert(d.message||'下单失败');return;
+    }}
+    orderNo=d.order_no;
+    meta.textContent=`订单 ${{d.order_no}} · ¥${{(d.amount_fen/100).toFixed(2)}}（+${{d.grant_days}} 天）`;
+    qrBox.innerHTML=d.qr_svg||'<p style="font-size:12px">请点击下方按钮拉起支付</p>';
+    if(d.pay_url){{launchEl.hidden=false;launchEl.href='mbti-pay://launch?url='+encodeURIComponent(d.pay_url);}}else{{launchEl.hidden=true;}}
+    stEl.textContent='等待付款确认...';
+    modal.hidden=false;
+    if(timer)clearInterval(timer);
+    timer=setInterval(async()=>{{
+      if(!orderNo)return;
+      const r=await fetch('/api/pay/orders/'+encodeURIComponent(orderNo));
+      const s=await r.json();
+      const ost=s.order?.status||s.status;
+      if(ost==='paid'){{clearInterval(timer);location.href='/pro?notice=activated';}}
+    }},2000);
+  }};
+  document.getElementById('app-pay-alipay')?.addEventListener('click',()=>create('alipay_wap'));
+  document.getElementById('app-pay-wechat')?.addEventListener('click',()=>create('wechat_h5'));
+  document.getElementById('app-pay-sandbox')?.addEventListener('click',async()=>{{
+    if(!orderNo)return;
+    const r=await fetch('/api/pay/sandbox/complete',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{order_no:orderNo}})}});
+    if(r.ok){{location.href='/pro?notice=activated';}}
+  }});
+}})();
+</script>"##,
+                days_year = DAYS_PASS_365D,
+                days_month = DAYS_PASS_30D,
+                sandbox_btn = if config.pay_sandbox {
+                    r#"<button type="button" id="app-pay-sandbox" class="native-secondary" style="width:100%">模拟支付成功（测试环境）</button>"#
                 } else {
-                    String::new()
+                    ""
                 }
-            }
-            "pro_annual" | "pro_lifetime" => {
-                if is_current_plan {
-                    r#"<span class="native-badge tier-pro">✓ 当前已解锁</span>"#.to_string()
-                } else if platform.is_app() {
-                    let label = if plan.code == "pro_annual" {
-                        "立即订阅 Pro 年度版 →"
-                    } else {
-                        "一次性买断 Pro 终身版 →"
-                    };
-                    format!(
-                        r#"<a class="native-primary" style="margin:10px 0 0" href="mbti-billing://purchase?plan={}">{label}</a>"#,
-                        plan.code
-                    )
-                } else {
-                    String::new()
-                }
-            }
-            _ => String::new(),
-        };
-        body.push_str(&format!(
-            "<article class=\"native-plan-card{hi}\"><header><b>{}</b><strong data-store-price=\"{}\">{}</strong></header><p style=\"margin:4px 0 8px;font-size:11px;color:var(--muted)\"><b>{}</b> · {}</p><ul class=\"native-list\">{}</ul>{action_btn}</article>",
-            escape_html(plan.name),
-            plan.code,
-            escape_html(plan.price_display),
-            escape_html(plan.billing_note),
-            escape_html(plan.summary),
-            plan.highlights.iter().map(|h| format!("<li>{}</li>", escape_html(h))).collect::<String>(),
-        ));
-    }
+            ));
+        }
 
-    if platform == ClientPlatform::Android {
         body.push_str(&format!(
             r#"<details id="offline-license-box" class="native-faq-box" style="margin-top:12px">
-  <summary>无 Google Play 服务设备？使用离线签名授权码激活 ▾</summary>
-  <p id="play-billing-hint" style="margin:6px 0 8px">如当前设备未安装 Google Play 商店，可粘贴已签名的 <code>MBTI-PRO-...</code> 离线授权码直接解锁。</p>
+  <summary>使用礼品/时长兑换码激活 ▾</summary>
+  <p style="margin:6px 0 8px">如有 <code>MBTI-PRO-...</code> 时长兑换码，可粘贴至下方直接叠加对应天数。</p>
   <form class="native-filter-form" method="post" action="/pro/activate" style="margin:0">
     <input type="hidden" name="next" value="{}">
-    <textarea name="license_key" required placeholder="粘贴完整 MBTI-PRO-... 授权码"></textarea>
-    <button class="native-primary" style="margin:0" type="submit">验证签名并激活 Pro</button>
+    <textarea name="license_key" required placeholder="粘贴完整 MBTI-PRO-... 兑换码"></textarea>
+    <button class="native-primary" style="margin:0" type="submit">验证并叠加天数</button>
   </form>
-</details>"#,
+</details>
+<div class="native-disclosure">
+  <b>购买透明说明：</b>Pro 30 天使用权（¥9.9）与 Pro 365 天使用权（¥39.9）均为一次性按时长购买，无自动续费、到期不扣费。支持支付宝与微信直连支付。查看 <a href="/terms" style="color:var(--teal-dark);font-weight:850">《服务与退款条款》</a> · <a href="/privacy" style="color:var(--teal-dark);font-weight:850">《隐私政策》</a>
+</div>"#,
             escape_html(next_target)
         ));
     }
@@ -2225,12 +2714,6 @@ pub fn render_pro_page(
         body.push_str("</div>");
     }
 
-    body.push_str(
-        r#"<div class="native-disclosure">
-  <b>订阅与购买透明披露：</b>Pro 年度会员（¥98/年，具体以商店结算币种为准）为自动续期订阅。除非在当前计费周期结束前至少 24 小时关闭自动续费，否则商店将自动扣费续期一年。Pro 终身买断版（¥198）为一次性购买。查看 <a href="/terms" style="color:var(--teal-dark);font-weight:850">《服务条款与续费规则》</a> · <a href="/privacy" style="color:var(--teal-dark);font-weight:850">《隐私政策》</a>
-</div>"#,
-    );
-
     if entitlement.preview_switch_enabled {
         body.push_str(&format!(
             r#"<div class="native-filter-form" style="margin-top:14px">
@@ -2244,9 +2727,9 @@ pub fn render_pro_page(
     }
 
     render_page(
-        "Pro 权益",
+        "Pro 使用权",
         "services",
-        Some(r#"<div class="native-history-bar"><a href="/services">‹ 成长</a><span>商业化权益中心</span></div>"#.to_string()),
+        Some(r#"<div class="native-history-bar"><a href="/services">‹ 成长</a><span>Pro 使用权中心</span></div>"#.to_string()),
         vec![AppPane::new("Pro 方案", body)],
     )
 }
@@ -2276,13 +2759,13 @@ pub fn render_pro_gate_page(
 pub fn render_privacy_page(support_email: Option<&str>) -> String {
     let contact = support_email
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("请通过应用商店详情页或发行方公开联系渠道提交反馈");
+        .unwrap_or("请通过应用内反馈入口或发行方公开联系渠道提交请求");
     let body = format!(
         "{}<div class=\"native-reading-list\">
-  <article><h2>1. 离线优先与零追踪</h2><p>所有测评、档案、关系簿、团队、打卡与日记 100% 存储在本地设备中，无广告追踪，支持随时导出全量 JSON 或删除档案。</p></article>
+  <article><h2>1. 手机号账号与云端数据安全</h2><p>支持免登录免费体验本机 40 题探索；登录统一手机号账号后经 HTTPS 加密跨端同步。支持随时导出全量 JSON 备份，或通过短信验证一键注销账号、彻底清除云端数据并释放手机号。</p></article>
   <article><h2>2. 心理测量科学边界</h2><p>本应用用于自我觉察、职业探索与沟通参考，不构成临床心理诊断、医疗意见、法律或财务建议，亦不得作为招聘淘汰唯一标准。</p></article>
   <article><h2>3. 开源字体与售后联系</h2><p>导出文档内嵌基于 SIL OFL 1.1 的 Noto Sans SC 裁剪中文字体子集。隐私与售后支持：{}</p></article>
-</div><a class=\"native-secondary\" style=\"width:100%;margin-top:10px\" href=\"/terms\">查看服务条款与自动续费说明 →</a>",
+</div><a class=\"native-secondary\" style=\"width:100%;margin-top:10px\" href=\"/terms\">查看服务与退款条款 →</a>",
         app_heading("隐私与边界", "隐私政策与科学边界", "公开分发透明合规声明"),
         escape_html(contact)
     );
@@ -2297,20 +2780,20 @@ pub fn render_privacy_page(support_email: Option<&str>) -> String {
 pub fn render_terms_page(support_email: Option<&str>) -> String {
     let contact = support_email
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("请通过应用商店订单帮助入口或发行方联系渠道提交协助请求");
+        .unwrap_or("请通过购买渠道帮助入口或发行方联系渠道提交协助请求");
     let body = format!(
         "{}<div class=\"native-reading-list\">
-  <article><h2>1. 服务与方案授权</h2><p>免费体验版永久开放 40 题测评、基础画像、16 型图鉴、2 位关系簿、1 个本地档案与全量 JSON 备份恢复；Pro 年度会员（¥98/年）与 Pro 终身买断版（¥198）解锁全部深度分析与导出能力。</p></article>
-  <article><h2>2. 自动续费与取消</h2><p>年度订阅将在当前计费周期届满前 24 小时内自动续费一年，你可随时在 Apple ID 或 Google Play 订阅管理页提前至少 24 小时取消。到期后不删任何已有记录。</p></article>
-  <article><h2>3. 退款政策与联系支持</h2><p>商店订单退款遵循 Apple App Store / Google Play 官方规则；退款撤销后对应 Pro 权益同步失效。联系支持：{}</p></article>
-</div><a class=\"native-secondary\" style=\"width:100%;margin-top:10px\" href=\"/pro\">返回 Pro 权益中心 →</a>",
-        app_heading("服务条款", "服务条款与自动续费规则", "请在使用及购买前仔细阅读"),
+  <article><h2>1. 免费服务与 Pro 使用权</h2><p>免费体验版永久开放 40 题测评、基础画像、16 型图鉴、2 位关系簿、1 个本机档案与全量 JSON 备份；Pro 提供 30 天（¥9.9）与 365 天（¥39.9）纯时长购买，支持多次购买直接叠加天数，无自动续费。</p></article>
+  <article><h2>2. 非续费到期与多端规则</h2><p>到期后不会自动扣费，历史测评、关系簿与打卡数据完整保留；同一平台账号购买的时长在网页、iOS、Android、平板与电脑全端同步有效。</p></article>
+  <article><h2>3. 退款政策与联系支持</h2><p>Apple App Store 退款遵循 Apple 官方规则；支付宝与微信支付退款按原路退回；退款成功后系统相应扣回对应订单赋予的有效天数。联系支持：{}</p></article>
+</div><a class=\"native-secondary\" style=\"width:100%;margin-top:10px\" href=\"/pro\">返回 Pro 使用权中心 →</a>",
+        app_heading("服务条款", "服务条款与时长使用规则", "请在使用及购买前仔细阅读"),
         escape_html(contact)
     );
     render_page(
         "服务条款",
         "services",
-        Some(r#"<div class="native-history-bar"><a href="/services">‹ 成长</a><span>服务条款与订阅</span></div>"#.to_string()),
+        Some(r#"<div class="native-history-bar"><a href="/services">‹ 成长</a><span>服务条款</span></div>"#.to_string()),
         vec![AppPane::new("条款全文", body)],
     )
 }

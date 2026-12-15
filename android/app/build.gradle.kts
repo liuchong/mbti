@@ -18,7 +18,16 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+        val cloudBaseUrl = (project.findProperty("MBTI_CLOUD_BASE_URL") as? String)
+            ?: System.getenv("MBTI_CLOUD_BASE_URL")
+            ?: ""
+        val escapedCloud = cloudBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "MBTI_CLOUD_BASE_URL", "\"$escapedCloud\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     val releaseKeystorePath = System.getenv("MBTI_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
@@ -65,7 +74,8 @@ val buildRust by tasks.registering(Exec::class) {
         "-t", "arm64-v8a",
         "-t", "x86_64",
         "-o", rustOutput.asFile.absolutePath,
-        "build", "--release"
+        "build", "--release",
+        "--no-default-features", "--features", "client-sync"
     )
     inputs.files(fileTree(rootProject.projectDir.parentFile.resolve("src")))
     inputs.files(fileTree(rootProject.projectDir.parentFile.resolve("assets")))
@@ -78,7 +88,6 @@ tasks.matching { it.name == "mergeDebugJniLibFolders" || it.name == "mergeReleas
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
-    implementation("com.android.billingclient:billing-ktx:7.1.1")
 
     testImplementation("junit:junit:4.13.2")
 

@@ -21,10 +21,29 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
         )
         buildContentView()
         configureWebView()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
         startApplication()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+
+    @objc private func handleWillEnterForeground() {
+        guard serverPort > 0 else { return }
+        DispatchQueue.global(qos: .utility).async {
+            if RustBridge.hasCloudSession() {
+                RustBridge.syncNow()
+            }
+        }
+    }
 
     private func buildContentView() {
         let configuration = WKWebViewConfiguration()
@@ -78,14 +97,15 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             let dataDirectory = Self.applicationDataDirectory()
-            let port = Int(RustBridge.startServer(dataDirectory: dataDirectory.path))
+            let cloudUrl = Bundle.main.object(forInfoDictionaryKey: "MBTICloudBaseURL") as? String
+            let port = Int(RustBridge.startServer(dataDirectory: dataDirectory.path, cloudBaseUrl: cloudUrl))
             guard port > 0, self.waitUntilHealthy(port: port) else {
                 DispatchQueue.main.async { self.showError("应用服务启动失败，请完全退出后重试。") }
                 return
             }
             self.serverPort = port
             if #available(iOS 16.0, *) {
-                StoreKitBillingManager.shared.startAndSync()
+                StoreKitBillingManager.shared.startObservingUpdates()
             }
             let target = "http://127.0.0.1:\(port)\(NavigationPolicy.sanitizeRestorePath(self.restorePath))"
             DispatchQueue.main.async {
@@ -95,9 +115,12 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
     }
 
     private static func applicationDataDirectory() -> URL {
-        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        var root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("mbti", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? root.setResourceValues(values)
         return root
     }
 
@@ -121,10 +144,12 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
         status.text = message
     }
 
-    private func applyBottomInsetCss() {
+    private func applyLayoutEnvironment(width: CGFloat? = nil) {
         let inset = view.safeAreaInsets.bottom
+        let effectiveWidth = width ?? view.bounds.width
+        let tier = NavigationPolicy.viewportTier(forWidth: effectiveWidth)
         webView.evaluateJavaScript(
-            "(()=>{const s=document.documentElement.style;s.setProperty('--android-bottom-inset','\(inset)px');s.setProperty('--app-bottom-inset','\(inset)px');})()",
+            "(()=>{const d=document.documentElement;d.dataset.viewport='\(tier)';d.style.setProperty('--android-bottom-inset','\(inset)px');d.style.setProperty('--app-bottom-inset','\(inset)px');})()",
             completionHandler: nil
         )
     }
@@ -132,7 +157,15 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         if !webView.isHidden {
-            applyBottomInsetCss()
+            applyLayoutEnvironment()
+        }
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self, !self.webView.isHidden else { return }
+            self.applyLayoutEnvironment(width: size.width)
         }
     }
 
@@ -140,7 +173,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
         progress.stopAnimating()
         status.isHidden = true
         webView.isHidden = false
-        applyBottomInsetCss()
+        applyLayoutEnvironment()
     }
 
     private func handleBillingAction(_ action: BillingAction) {
@@ -149,10 +182,18 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
         Task { @MainActor [weak self] in
             guard let self else { return }
             switch action {
-            case .purchase(let planCode):
-                let outcome = await StoreKitBillingManager.shared.purchase(planCode: planCode)
+            case .purchase(let sku):
+                let outcome = await StoreKitBillingManager.shared.purchase(sku: sku)
+                if outcome == .needLogin,
+                   let authUrl = URL(string: "http://127.0.0.1:\(port)/auth?next=%2Fpro&notice=need_login")
+                {
+                    self.webView.load(URLRequest(url: authUrl))
+                    return
+                }
                 let notice = switch outcome {
                 case .activated: "activated"
+                case .needLogin: "billing_need_login"
+                case .conflict: "billing_conflict"
                 case .cancelled: "billing_cancelled"
                 case .pending: "billing_pending"
                 case .failed: "billing_error"
@@ -161,14 +202,11 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
                     self.webView.load(URLRequest(url: url))
                 }
             case .restore:
-                let active = await StoreKitBillingManager.shared.restorePurchases()
-                let notice = active ? "restored_active" : "restored_free"
+                let ok = await StoreKitBillingManager.shared.restorePurchases()
+                let notice = ok ? "restored_active" : "restored_free"
                 if let url = URL(string: "http://127.0.0.1:\(port)/pro?notice=\(notice)") {
                     self.webView.load(URLRequest(url: url))
                 }
-            case .manage:
-                let scene = self.view.window?.windowScene
-                await StoreKitBillingManager.shared.manageSubscriptions(in: scene)
             }
         }
     }
@@ -181,10 +219,10 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKDo
         Task { @MainActor [weak self] in
             let prices = await StoreKitBillingManager.shared.localizedPrices()
             guard let self, !prices.isEmpty else { return }
-            for (plan, price) in prices {
-                let safePlan = plan.replacingOccurrences(of: "'", with: "")
+            for (sku, price) in prices {
+                let safeSku = sku.replacingOccurrences(of: "'", with: "")
                 let safePrice = price.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
-                let script = "document.querySelectorAll('[data-store-price=\"\(safePlan)\"]').forEach(el=>el.textContent='\(safePrice)');"
+                let script = "document.querySelectorAll('[data-store-price=\"\(safeSku)\"]').forEach(el=>el.textContent='\(safePrice)');"
                 _ = try? await self.webView.evaluateJavaScript(script)
             }
         }

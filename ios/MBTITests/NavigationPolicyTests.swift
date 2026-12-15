@@ -22,6 +22,7 @@ final class NavigationPolicyTests: XCTestCase {
     }
 
     func testColdStartRestoresOnlyKnownApplicationRoutes() {
+        XCTAssertEqual(NavigationPolicy.sanitizeRestorePath("/auth?next=%2Fpro"), "/auth?next=%2Fpro")
         XCTAssertEqual(
             NavigationPolicy.sanitizeRestorePath("/test?questions=120#q=37"),
             "/test?questions=120#q=37"
@@ -51,16 +52,22 @@ final class NavigationPolicyTests: XCTestCase {
 
     func testParsesOnlyKnownBillingActions() {
         XCTAssertEqual(
-            NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=pro_annual"),
-            .purchase(planCode: "pro_annual")
+            NavigationPolicy.parseBillingAction("mbti-billing://purchase?sku=pass_30d"),
+            .purchase(sku: "pass_30d")
         )
         XCTAssertEqual(
-            NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=pro_lifetime"),
-            .purchase(planCode: "pro_lifetime")
+            NavigationPolicy.parseBillingAction("mbti-billing://purchase?sku=pass_365d"),
+            .purchase(sku: "pass_365d")
         )
         XCTAssertEqual(NavigationPolicy.parseBillingAction("mbti-billing://restore"), .restore)
-        XCTAssertEqual(NavigationPolicy.parseBillingAction("mbti-billing://manage"), .manage)
-        XCTAssertNil(NavigationPolicy.parseBillingAction("mbti-billing://purchase?plan=free"))
+        XCTAssertNil(NavigationPolicy.parseBillingAction("mbti-billing://manage"))
+        XCTAssertNil(NavigationPolicy.parseBillingAction("mbti-billing://purchase?sku=free"))
         XCTAssertNil(NavigationPolicy.parseBillingAction("https://evil.example/purchase"))
+    }
+
+    func testMapsWidthToViewportTier() {
+        XCTAssertEqual(NavigationPolicy.viewportTier(forWidth: 390), "compact")
+        XCTAssertEqual(NavigationPolicy.viewportTier(forWidth: 744), "medium")
+        XCTAssertEqual(NavigationPolicy.viewportTier(forWidth: 1024), "expanded")
     }
 }

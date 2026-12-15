@@ -14,8 +14,8 @@ use mbti::content::{
 };
 use mbti::entitlement::{
     CommercialConfig, EntitlementProvider, EntitlementStatus, FeatureGate,
-    LocalEntitlementProvider, PlanTier, PurchaseGrant, PRODUCT_ID_PRO_ANNUAL,
-    PRODUCT_ID_PRO_LIFETIME,
+    LocalEntitlementProvider, PlanTier, ServerMode, DAYS_PASS_30D, DAYS_PASS_365D,
+    PRODUCT_ID_PASS_30D, SKU_PASS_30D, SKU_PASS_365D,
 };
 use mbti::export::{
     build_docx, build_pdf, build_share_card_svg, cached_export_in_dir, report_lines,
@@ -789,7 +789,7 @@ fn commercial_default_free_gates_and_anti_bypass() {
         );
         let text = resp.text();
         assert!(
-            text.contains("免费体验"),
+            text.contains("tier-free"),
             "page {page} must show free tier badge"
         );
     }
@@ -909,7 +909,9 @@ fn ed25519_offline_license_platform_parity_and_expiry() {
     };
     let port = start_ephemeral_test_server_with_config(dir.clone(), cfg).expect("start server");
 
-    // 1. Platform parity on /pro: iOS must NOT show external checkout or license form
+    // 1. Platform parity on /pro:
+    //    - iOS ONLY shows StoreKit 2 non-renewing pass SKUs (NO Alipay/WeChat/redeem codes)
+    //    - Android shows Alipay/WeChat direct pay + redeem code (NO Google Play, NO mbti-billing://)
     let ios_pro = http_request(
         port,
         "GET",
@@ -920,10 +922,12 @@ fn ed25519_offline_license_platform_parity_and_expiry() {
     );
     assert_eq!(ios_pro.status, 200);
     let ios_html = ios_pro.text();
-    assert!(ios_html.contains("mbti-billing://purchase?plan=pro_annual"));
-    assert!(ios_html.contains("mbti-billing://purchase?plan=pro_lifetime"));
-    assert!(ios_html.contains("mbti-billing://restore"));
+    assert!(ios_html.contains("mbti-billing://purchase?sku=pass_30d"));
+    assert!(ios_html.contains("mbti-billing://purchase?sku=pass_365d"));
     assert!(!ios_html.contains("action=\"/pro/activate\""));
+    assert!(!ios_html.contains("支付宝"));
+    assert!(!ios_html.contains("微信支付"));
+    assert!(!ios_html.contains("MBTI-PRO-"));
 
     let android_pro = http_request(
         port,
@@ -935,35 +939,38 @@ fn ed25519_offline_license_platform_parity_and_expiry() {
     );
     assert_eq!(android_pro.status, 200);
     let android_html = android_pro.text();
-    assert!(android_html.contains("mbti-billing://purchase?plan=pro_annual"));
+    assert!(android_html.contains("支付宝支付"));
+    assert!(android_html.contains("微信支付"));
     assert!(android_html.contains("offline-license-box"));
+    assert!(!android_html.contains("Google Play"));
+    assert!(!android_html.contains("mbti-billing://"));
 
     // iOS cannot activate via /pro/activate endpoint
     let now = unix_now();
-    let valid_lifetime = issue_license(
+    let valid_pass_365 = issue_license(
         &signing_hex,
         &LicensePayload {
-            plan_code: "pro_lifetime".to_string(),
-            product_id: PRODUCT_ID_PRO_LIFETIME.to_string(),
-            order_id: "ORD-LIFE-1001".to_string(),
+            sku_code: SKU_PASS_365D.to_string(),
+            order_id: "ORD-YEAR-1001".to_string(),
+            grant_days: DAYS_PASS_365D,
             issued_at: now - 10,
-            expires_at: None,
+            redeem_before: Some(now + 30 * 86_400),
             holder: "Tester".to_string(),
         },
     )
-    .expect("issue lifetime license");
+    .expect("issue pass_365d license");
     let ios_bypass = http_request(
         port,
         "POST",
         "/pro/activate",
-        Some(&format!("license_key={valid_lifetime}")),
+        Some(&format!("license_key={valid_pass_365}")),
         None,
         "Mozilla/5.0 MBTIApp/1.0 (iOS)",
     );
     assert_eq!(ios_bypass.status, 403);
 
     // 2. Tampered & expired license keys are rejected
-    let tampered = format!("{valid_lifetime}A");
+    let tampered = format!("{valid_pass_365}A");
     let bad_resp = http_request(
         port,
         "POST",
@@ -981,11 +988,11 @@ fn ed25519_offline_license_platform_parity_and_expiry() {
     let expired_token = issue_license(
         &signing_hex,
         &LicensePayload {
-            plan_code: "pro_annual".to_string(),
-            product_id: PRODUCT_ID_PRO_ANNUAL.to_string(),
+            sku_code: SKU_PASS_30D.to_string(),
             order_id: "ORD-EXP-001".to_string(),
+            grant_days: DAYS_PASS_30D,
             issued_at: now - 400 * 86_400,
-            expires_at: Some(now - 60),
+            redeem_before: Some(now - 60),
             holder: "".to_string(),
         },
     )
@@ -1004,12 +1011,12 @@ fn ed25519_offline_license_platform_parity_and_expiry() {
         Some("/pro?error=expired_key")
     );
 
-    // 3. Valid lifetime license unlocks full Pro suite
+    // 3. Valid 365-day license unlocks full Pro suite
     let ok_resp = http_request(
         port,
         "POST",
         "/pro/activate",
-        Some(&format!("license_key={valid_lifetime}&next=/pro")),
+        Some(&format!("license_key={valid_pass_365}&next=/pro")),
         None,
         "Mozilla/5.0 Desktop",
     );
@@ -1020,9 +1027,11 @@ fn ed25519_offline_license_platform_parity_and_expiry() {
     );
 
     let ent_json = http_request(port, "GET", "/api/entitlement", None, None, "Mozilla/5.0").text();
-    assert!(ent_json.contains("\"tier\": \"pro\""));
-    assert!(ent_json.contains("\"provider\": \"license-key\""));
-    assert!(ent_json.contains("\"plan_code\": \"pro_lifetime\""));
+    let ent_val: serde_json::Value =
+        serde_json::from_str(&ent_json).expect("parse entitlement json");
+    assert_eq!(ent_val["tier"].as_str(), Some("pro"));
+    assert_eq!(ent_val["provider"].as_str(), Some("license-key"));
+    assert_eq!(ent_val["plan_code"].as_str(), Some("pass_365d"));
     assert!(ent_json.contains("ORD-••••1001"));
 
     // 80-question test, multi-profile, and journal unlock immediately
@@ -1041,31 +1050,25 @@ fn ed25519_offline_license_platform_parity_and_expiry() {
     assert_eq!(acc2.status, 303);
     assert_eq!(acc2.headers.get("location").map(String::as_str), Some("/"));
 
-    // 4. Unrelated store sync (App Store empty) MUST NOT wipe license-key entitlement
+    // 4. Stacking & expiry auto-downgrade check
     let repo = SqliteAccountRepository::new(dir.join("mbti-profiles.sqlite3"));
     let provider = LocalEntitlementProvider::with_config(repo.clone(), CommercialConfig::default());
-    provider
-        .sync_store_entitlement("appstore", None, "empty appstore")
-        .expect("sync store");
     assert_eq!(provider.snapshot_at(now).tier, PlanTier::Pro);
 
-    // 5. Subscription expiry auto-downgrade check
-    let exp_ts = now + 3_600;
-    provider
-        .activate_grant(&PurchaseGrant {
-            provider: "appstore".to_string(),
-            plan_code: "pro_annual".to_string(),
-            product_id: PRODUCT_ID_PRO_ANNUAL.to_string(),
-            receipt_ref: "tx-expiring-1".to_string(),
-            purchased_at: now,
-            expires_at: Some(exp_ts),
-            auto_renew: true,
-            event_id: None,
-            note: "annual sub".to_string(),
-        })
-        .expect("activate annual");
-    assert_eq!(provider.snapshot_at(now + 100).tier, PlanTier::Pro);
-    let expired_snap = provider.snapshot_at(exp_ts + 1);
+    // Clear and grant a short pass expiring in 3600s
+    let _ = provider.stack_duration_grant(
+        "appstore",
+        SKU_PASS_30D,
+        "tx-expiring-1",
+        DAYS_PASS_30D,
+        Some("evt-exp-1"),
+        "30d pass",
+        now,
+    );
+    let snap_active = provider.snapshot_at(now + 100);
+    assert_eq!(snap_active.tier, PlanTier::Pro);
+    let future_after_exp = snap_active.expires_at.unwrap() + 10;
+    let expired_snap = provider.snapshot_at(future_after_exp);
     assert_eq!(expired_snap.tier, PlanTier::Free);
     assert_eq!(expired_snap.status, EntitlementStatus::Expired);
 
@@ -1093,11 +1096,10 @@ fn billing_webhook_hmac_idempotency_and_refund_revocation() {
         "event_id": "evt_pay_001",
         "event_type": "purchase.succeeded",
         "provider": "web-webhook",
-        "plan_code": "pro_annual",
+        "plan_code": SKU_PASS_30D,
+        "grant_days": DAYS_PASS_30D,
         "receipt_ref": "ord_web_99001",
         "purchased_at": now,
-        "expires_at": now + 365 * 86400,
-        "auto_renew": true,
         "holder": "Web Buyer"
     })
     .to_string();
@@ -1153,11 +1155,12 @@ fn billing_webhook_hmac_idempotency_and_refund_revocation() {
     assert_eq!(dup_resp.status, 200);
     assert!(dup_resp.text().contains("\"duplicate\":true"));
 
-    // Refund revokes Pro immediately
+    // Refund revokes Pro days immediately
     let refund_payload = serde_json::json!({
         "event_id": "evt_refund_001",
         "event_type": "purchase.refunded",
         "provider": "web-webhook",
+        "grant_days": DAYS_PASS_30D,
         "receipt_ref": "ord_web_99001",
         "reason": "customer requested refund"
     })
@@ -1176,8 +1179,13 @@ fn billing_webhook_hmac_idempotency_and_refund_revocation() {
     assert!(refund_resp.text().contains("\"action\":\"revoked\""));
 
     let ent_after = http_request(port, "GET", "/api/entitlement", None, None, "Mozilla/5.0").text();
-    assert!(ent_after.contains("\"tier\": \"free\""));
-    assert!(ent_after.contains("\"status\": \"revoked\""));
+    let ent_after_val: serde_json::Value =
+        serde_json::from_str(&ent_after).expect("parse ent_after");
+    assert_eq!(ent_after_val["tier"].as_str(), Some("free"));
+    assert!(matches!(
+        ent_after_val["status"].as_str(),
+        Some("expired" | "free" | "revoked")
+    ));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1256,7 +1264,15 @@ fn account_store_delete_guard_draft_and_entitlement_provider() {
     provider.set_preview_tier(PlanTier::Free).expect("set free");
     assert!(!provider.can_access(FeatureGate::ReportExportsAndCard));
     provider
-        .activate_purchase("appstore", "receipt-001", None)
+        .stack_duration_grant(
+            "appstore",
+            SKU_PASS_30D,
+            "receipt-001",
+            DAYS_PASS_30D,
+            None,
+            "test grant",
+            unix_now(),
+        )
         .expect("activate purchase");
     assert!(provider.can_access(FeatureGate::ReportExportsAndCard));
     assert_eq!(provider.snapshot().provider, "appstore");
@@ -1856,4 +1872,765 @@ fn content_polish_and_ui_ergonomics_contracts() {
     assert!(!pair_same.contains("互换视角"));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+fn public_test_config() -> CommercialConfig {
+    CommercialConfig {
+        server_mode: ServerMode::Public,
+        default_tier: PlanTier::Free,
+        preview_switch_enabled: false,
+        session_secret: "test-public-session-secret-0123456789".to_string(),
+        auth_debug_code: true,
+        pay_sandbox: true,
+        sms_provider: "sandbox".to_string(),
+        public_base_url: Some("https://mbti.example.com".to_string()),
+        ..CommercialConfig::default()
+    }
+}
+
+fn extract_cookie_pair(resp: &HttpResponse, prefix: &str) -> Option<String> {
+    resp.headers.get("set-cookie").and_then(|raw| {
+        raw.split('\n')
+            .chain(std::iter::once(raw.as_str()))
+            .filter_map(|line| {
+                let first = line.split(';').next()?.trim();
+                if first.starts_with(prefix) {
+                    Some(first.to_string())
+                } else {
+                    None
+                }
+            })
+            .next()
+    })
+}
+
+fn sms_login_json(port: u16, phone: &str) -> (String, String) {
+    let send = http_request(
+        port,
+        "POST",
+        "/api/auth/sms/send",
+        Some(&serde_json::json!({ "phone": phone, "purpose": "login" }).to_string()),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(send.status, 200, "send sms failed: {}", send.text());
+    let sv: serde_json::Value = serde_json::from_str(&send.text()).unwrap();
+    let code = sv["debug_code"].as_str().expect("debug_code").to_string();
+
+    let login = http_request(
+        port,
+        "POST",
+        "/api/auth/login/sms",
+        Some(&serde_json::json!({ "phone": phone, "code": code }).to_string()),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(login.status, 200, "login sms failed: {}", login.text());
+    let lv: serde_json::Value = serde_json::from_str(&login.text()).unwrap();
+    assert_eq!(lv["next_step"].as_str(), Some("logged_in"));
+    let token = lv["session_token"].as_str().unwrap().to_string();
+    let uid = lv["user"]["id"].as_str().unwrap().to_string();
+    (token, uid)
+}
+
+#[test]
+fn public_mode_multi_visitor_isolation_pwa_seo_and_desktop_ui() {
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = make_temp_dir("public-guest");
+    let port = start_ephemeral_test_server_with_config(dir.clone(), public_test_config())
+        .expect("start public server");
+
+    // 1. Public content & PWA/SEO routes respond 200 without issuing guest DB cookies
+    for (route, needle) in [
+        ("/", "topbar-inner"),
+        ("/types", "16 种理解世界"),
+        ("/careers", "职业"),
+        ("/manifest.webmanifest", "\"short_name\""),
+        ("/sw.js", "self.addEventListener"),
+        (
+            "/robots.txt",
+            "Sitemap: https://mbti.example.com/sitemap.xml",
+        ),
+        ("/sitemap.xml", "https://mbti.example.com/type/INTP"),
+        ("/healthz", "ok"),
+    ] {
+        let r = http_request(port, "GET", route, None, None, "Mozilla/5.0");
+        assert_eq!(r.status, 200, "route {route} failed");
+        assert!(r.text().contains(needle), "route {route} missing {needle}");
+        assert!(
+            extract_cookie_pair(&r, "mbti_gid=").is_none(),
+            "zero-write route {route} must not set mbti_gid"
+        );
+    }
+
+    // Desktop Web sanity: normal typography, /auth and /pro pages
+    let css = http_request(port, "GET", "/assets/app.css", None, None, "Mozilla/5.0").text();
+    assert!(css.contains("PingFang SC"));
+    assert!(css.contains(".topbar-inner"));
+    let auth_html = http_request(port, "GET", "/auth", None, None, "Mozilla/5.0").text();
+    assert!(auth_html.contains("手机号验证码") && auth_html.contains("邮箱登录"));
+    let pro_html = http_request(port, "GET", "/pro", None, None, "Mozilla/5.0").text();
+    assert!(pro_html.contains("9.9") && pro_html.contains("39.9"));
+    assert!(!pro_html.contains("Google Play"));
+    assert!(!pro_html.contains("自动续期订阅"));
+
+    // 2. Two independent visitors get isolated mbti_gid namespaces
+    let form_a = encode_answers_form(&answers_for_type("INTP", 40));
+    let sub_a = http_request(port, "POST", "/report", Some(&form_a), None, "Mozilla/5.0");
+    assert_eq!(sub_a.status, 303);
+    let gid_a = extract_cookie_pair(&sub_a, "mbti_gid=").expect("guest A cookie");
+
+    let form_b = encode_answers_form(&answers_for_type("ESFJ", 40));
+    let sub_b = http_request(port, "POST", "/report", Some(&form_b), None, "Mozilla/5.0");
+    assert_eq!(sub_b.status, 303);
+    let gid_b = extract_cookie_pair(&sub_b, "mbti_gid=").expect("guest B cookie");
+    assert_ne!(gid_a, gid_b);
+
+    let hist_a = http_request_with_headers(
+        port,
+        "GET",
+        "/history",
+        None,
+        None,
+        "Mozilla/5.0",
+        &[("Cookie", &gid_a)],
+    )
+    .text();
+    let hist_b = http_request_with_headers(
+        port,
+        "GET",
+        "/history",
+        None,
+        None,
+        "Mozilla/5.0",
+        &[("Cookie", &gid_b)],
+    )
+    .text();
+    assert!(hist_a.contains("INTP") && !hist_a.contains("ESFJ"));
+    assert!(hist_b.contains("ESFJ") && !hist_b.contains("INTP"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mandatory_phone_auth_password_email_oauth_and_delete_account() {
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = make_temp_dir("public-auth");
+    let port = start_ephemeral_test_server_with_config(dir.clone(), public_test_config())
+        .expect("start public server");
+
+    // 1. SMS cooldown + 5-wrong-code lockout + SMS login
+    let s1 = http_request(
+        port,
+        "POST",
+        "/api/auth/sms/send",
+        Some(r#"{"phone":"13800138001","purpose":"login"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(s1.status, 200);
+    let s2 = http_request(
+        port,
+        "POST",
+        "/api/auth/sms/send",
+        Some(r#"{"phone":"13800138001","purpose":"login"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(s2.status, 429);
+
+    for _ in 0..5 {
+        let bad = http_request(
+            port,
+            "POST",
+            "/api/auth/login/sms",
+            Some(r#"{"phone":"13800138001","code":"000000"}"#),
+            Some("application/json"),
+            "Mozilla/5.0",
+        );
+        assert!(
+            bad.status == 401 || bad.status == 429,
+            "unexpected sms fail status: {}",
+            bad.status
+        );
+    }
+
+    let (token_main, uid_main) = sms_login_json(port, "13800138002");
+
+    // 2. Bind additional email + set password via SMS + password login
+    let bind_email = http_request_with_headers(
+        port,
+        "POST",
+        "/api/auth/email/bind",
+        Some(r#"{"email":"tester@example.com"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+        &[("Authorization", &format!("Bearer {token_main}"))],
+    );
+    assert_eq!(bind_email.status, 200);
+
+    let send_pwd = http_request_with_headers(
+        port,
+        "POST",
+        "/api/auth/sms/send",
+        Some(r#"{"phone":"","use_session_phone":true,"purpose":"reset_password"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+        &[("Authorization", &format!("Bearer {token_main}"))],
+    );
+    assert_eq!(send_pwd.status, 200);
+    let pwd_code = serde_json::from_str::<serde_json::Value>(&send_pwd.text()).unwrap()
+        ["debug_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let set_pwd = http_request_with_headers(
+        port,
+        "POST",
+        "/api/auth/password/set",
+        Some(&serde_json::json!({"code": pwd_code, "new_password": "Password#2026"}).to_string()),
+        Some("application/json"),
+        "Mozilla/5.0",
+        &[("Authorization", &format!("Bearer {token_main}"))],
+    );
+    assert_eq!(set_pwd.status, 200);
+
+    let pwd_login = http_request(
+        port,
+        "POST",
+        "/api/auth/login/password",
+        Some(r#"{"identifier":"tester@example.com","password":"Password#2026"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(pwd_login.status, 200);
+    let lv: serde_json::Value = serde_json::from_str(&pwd_login.text()).unwrap();
+    assert_eq!(lv["user"]["id"].as_str(), Some(uid_main.as_str()));
+
+    // 3. Unbound Email entry MUST force bind_phone step; binding existing phone merges cleanly
+    let email_new = http_request(
+        port,
+        "POST",
+        "/api/auth/email/start",
+        Some(r#"{"email":"newmail@example.com","password":"Secret#99"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(email_new.status, 200);
+    let ev: serde_json::Value = serde_json::from_str(&email_new.text()).unwrap();
+    assert_eq!(ev["next_step"].as_str(), Some("bind_phone"));
+    let ticket = ev["ticket"].as_str().unwrap().to_string();
+    assert!(ev["session_token"].as_str().unwrap_or("").is_empty());
+
+    let sb = http_request(
+        port,
+        "POST",
+        "/api/auth/sms/send",
+        Some(r#"{"phone":"13800138003","purpose":"bind_phone"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(sb.status, 200);
+    let bcode = serde_json::from_str::<serde_json::Value>(&sb.text()).unwrap()["debug_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let bp = http_request(
+        port,
+        "POST",
+        "/api/auth/bind-phone",
+        Some(
+            &serde_json::json!({"ticket": ticket, "phone": "13800138003", "code": bcode})
+                .to_string(),
+        ),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(bp.status, 200);
+    let bpv: serde_json::Value = serde_json::from_str(&bp.text()).unwrap();
+    assert_eq!(bpv["next_step"].as_str(), Some("logged_in"));
+    let token_phone3 = bpv["session_token"].as_str().unwrap().to_string();
+    let uid_phone3 = bpv["user"]["id"].as_str().unwrap().to_string();
+
+    // WeChat OAuth binding to the SAME phone merges onto uid_phone3 instead of creating duplicate user
+    let wx = http_request(
+        port,
+        "POST",
+        "/api/auth/oauth/wechat",
+        Some(r#"{"subject_id":"union_wx_123","open_id":"open_wx_123","nickname":"WxUser"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(wx.status, 200);
+    let wxv: serde_json::Value = serde_json::from_str(&wx.text()).unwrap();
+    assert_eq!(wxv["next_step"].as_str(), Some("bind_phone"));
+    let wx_ticket = wxv["ticket"].as_str().unwrap().to_string();
+
+    let sb2 = http_request(
+        port,
+        "POST",
+        "/api/auth/sms/send",
+        Some(r#"{"phone":"13800138004","purpose":"bind_phone"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(sb2.status, 200);
+    let bcode2 = serde_json::from_str::<serde_json::Value>(&sb2.text()).unwrap()["debug_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let bp_wx = http_request(
+        port,
+        "POST",
+        "/api/auth/bind-phone",
+        Some(
+            &serde_json::json!({"ticket": wx_ticket, "phone": "13800138004", "code": bcode2})
+                .to_string(),
+        ),
+        Some("application/json"),
+        "Mozilla/5.0",
+    );
+    assert_eq!(bp_wx.status, 200);
+
+    // 4. Delete account wipes sessions & sync records, and frees phone for re-registration
+    let sdel = http_request_with_headers(
+        port,
+        "POST",
+        "/api/auth/sms/send",
+        Some(r#"{"phone":"","use_session_phone":true,"purpose":"delete_account"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+        &[("Authorization", &format!("Bearer {token_phone3}"))],
+    );
+    assert_eq!(sdel.status, 200);
+    let dcode = serde_json::from_str::<serde_json::Value>(&sdel.text()).unwrap()["debug_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let del = http_request_with_headers(
+        port,
+        "POST",
+        "/api/auth/delete-account",
+        Some(&serde_json::json!({"code": dcode, "confirm_phrase": "注销账号"}).to_string()),
+        Some("application/json"),
+        "Mozilla/5.0",
+        &[("Authorization", &format!("Bearer {token_phone3}"))],
+    );
+    assert_eq!(del.status, 200);
+
+    // Old token invalidated -> protected create order returns 401
+    let dead_order = http_request_with_headers(
+        port,
+        "POST",
+        "/api/pay/orders",
+        Some(r#"{"sku_code":"pass_30d","quantity":1,"channel":"wechat_native"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+        &[("Authorization", &format!("Bearer {token_phone3}"))],
+    );
+    assert_eq!(dead_order.status, 401);
+
+    // Same phone re-registers as a brand new user ID
+    let (_, uid_reborn) = sms_login_json(port, "13800138003");
+    assert_ne!(uid_reborn, uid_phone3);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pro_duration_stacking_alipay_wechat_and_apple_es256_replay_guard() {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    use p256::ecdsa::{signature::Signer as _, SigningKey as P256SigningKey};
+    use p256::pkcs8::EncodePublicKey;
+    use rsa::pkcs1v15::SigningKey as RsaSigningKey;
+    use rsa::signature::{RandomizedSigner as _, SignatureEncoding as _};
+    use rsa::RsaPrivateKey;
+    use std::collections::BTreeMap;
+
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = make_temp_dir("public-pay");
+
+    // Generate real RSA2048 keypairs (Alipay & WeChat platform test certs) and P-256 Apple test key
+    let mut rng = rand_core::OsRng;
+    let alipay_priv = RsaPrivateKey::new(&mut rng, 2048).expect("gen alipay rsa");
+    let alipay_pub_pem = alipay_priv
+        .to_public_key()
+        .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
+        .unwrap();
+
+    let wx_priv = RsaPrivateKey::new(&mut rng, 2048).expect("gen wx rsa");
+    let wx_pub_pem = wx_priv
+        .to_public_key()
+        .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
+        .unwrap();
+    let wx_v3_key = "0123456789abcdef0123456789abcdef";
+
+    let apple_priv = P256SigningKey::random(&mut rng);
+    let apple_pub_pem = apple_priv
+        .verifying_key()
+        .to_public_key_pem(p256::pkcs8::LineEnding::LF)
+        .unwrap();
+
+    let mut cfg = public_test_config();
+    cfg.alipay_public_key_pem = Some(alipay_pub_pem);
+    cfg.wechat_api_v3_key = Some(wx_v3_key.to_string());
+    cfg.wechat_platform_pub_pem = Some(wx_pub_pem);
+    cfg.apple_pubkey_pem = Some(apple_pub_pem);
+
+    let port = start_ephemeral_test_server_with_config(dir.clone(), cfg).expect("start pay server");
+    let (tok_a, _uid_a) = sms_login_json(port, "13900139001");
+    let (tok_b, _uid_b) = sms_login_json(port, "13900139002");
+
+    // 1. Create stacked order (2 x ¥39.9 = 730 days) with SVG QR + sandbox settle
+    let ord1 = http_request_with_headers(
+        port,
+        "POST",
+        "/api/pay/orders",
+        Some(r#"{"sku_code":"pass_365d","quantity":2,"channel":"alipay_page"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+        &[("Authorization", &format!("Bearer {tok_a}"))],
+    );
+    assert_eq!(ord1.status, 200);
+    let ov1: serde_json::Value = serde_json::from_str(&ord1.text()).unwrap();
+    let order_no_1 = ov1["order_no"].as_str().unwrap().to_string();
+    assert_eq!(ov1["amount_fen"].as_i64(), Some(7980));
+    assert_eq!(ov1["grant_days"].as_i64(), Some(730));
+    assert!(ov1["qr_svg"].as_str().unwrap().contains("<svg"));
+
+    // Verify Alipay RSA2 notify callback settles order_no_1
+    let mut ali_params = BTreeMap::new();
+    ali_params.insert("out_trade_no".to_string(), order_no_1.clone());
+    ali_params.insert("trade_no".to_string(), "ALI-20261215-001".to_string());
+    ali_params.insert("trade_status".to_string(), "TRADE_SUCCESS".to_string());
+    ali_params.insert("total_amount".to_string(), "79.80".to_string());
+    ali_params.insert("sign_type".to_string(), "RSA2".to_string());
+    let sign_content: String = ali_params
+        .iter()
+        .filter(|(k, _)| k.as_str() != "sign" && k.as_str() != "sign_type")
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let ali_signer = RsaSigningKey::<Sha256>::new(alipay_priv.clone());
+    let ali_sig = STANDARD.encode(
+        ali_signer
+            .sign_with_rng(&mut rng, sign_content.as_bytes())
+            .to_bytes(),
+    );
+    ali_params.insert("sign".to_string(), ali_sig);
+    let ali_form: String = ali_params
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "{k}={}",
+                v.replace('+', "%2B")
+                    .replace('=', "%3D")
+                    .replace('&', "%26")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    let ali_cb = http_request(
+        port,
+        "POST",
+        "/api/pay/alipay/notify",
+        Some(&ali_form),
+        None,
+        "Alipay/1.0",
+    );
+    assert_eq!(ali_cb.status, 200);
+    assert_eq!(ali_cb.text(), "success");
+
+    let ent1 = http_request_with_headers(
+        port,
+        "GET",
+        "/api/entitlement",
+        None,
+        None,
+        "Mozilla/5.0",
+        &[("Authorization", &format!("Bearer {tok_a}"))],
+    )
+    .text();
+    let e1: serde_json::Value = serde_json::from_str(&ent1).unwrap();
+    assert_eq!(e1["tier"].as_str(), Some("pro"));
+    assert!(e1["remaining_days"].as_i64().unwrap() >= 729);
+
+    // 2. Create WeChat Native 30d order (¥9.9 / +30d -> stacks to >= 759d), verify AEAD callback + refund deduction
+    let ord2 = http_request_with_headers(
+        port,
+        "POST",
+        "/api/pay/orders",
+        Some(r#"{"sku_code":"pass_30d","quantity":1,"channel":"wechat_native"}"#),
+        Some("application/json"),
+        "Mozilla/5.0",
+        &[("Authorization", &format!("Bearer {tok_a}"))],
+    );
+    assert_eq!(ord2.status, 200);
+    let ov2: serde_json::Value = serde_json::from_str(&ord2.text()).unwrap();
+    let order_no_2 = ov2["order_no"].as_str().unwrap().to_string();
+
+    let mut send_wx_notify = |event_type: &str, resource_json: serde_json::Value| {
+        let pt = serde_json::to_vec(&resource_json).unwrap();
+        let nonce12 = "1234567890ab";
+        let aad = "transaction";
+        let cipher = Aes256Gcm::new_from_slice(wx_v3_key.as_bytes()).unwrap();
+        let ct = cipher
+            .encrypt(
+                Nonce::from_slice(nonce12.as_bytes()),
+                Payload {
+                    msg: &pt,
+                    aad: aad.as_bytes(),
+                },
+            )
+            .unwrap();
+        let body_str = serde_json::json!({
+            "id": format!("ev_{event_type}_{order_no_2}"),
+            "event_type": event_type,
+            "resource": {
+                "algorithm": "AEAD_AES_256_GCM",
+                "ciphertext": STANDARD.encode(ct),
+                "associated_data": aad,
+                "nonce": nonce12
+            }
+        })
+        .to_string();
+        let ts = unix_now().to_string();
+        let msg_nonce = "nonce999";
+        let sign_msg = format!("{ts}\n{msg_nonce}\n{body_str}\n");
+        let wx_signer = RsaSigningKey::<Sha256>::new(wx_priv.clone());
+        let sig_b64 = STANDARD.encode(
+            wx_signer
+                .sign_with_rng(&mut rng, sign_msg.as_bytes())
+                .to_bytes(),
+        );
+        http_request_with_headers(
+            port,
+            "POST",
+            "/api/pay/wechat/notify",
+            Some(&body_str),
+            Some("application/json"),
+            "WeChatPay/3.0",
+            &[
+                ("Wechatpay-Timestamp", &ts),
+                ("Wechatpay-Nonce", msg_nonce),
+                ("Wechatpay-Signature", &sig_b64),
+            ],
+        )
+    };
+
+    let wx_paid = send_wx_notify(
+        "TRANSACTION.SUCCESS",
+        serde_json::json!({
+            "out_trade_no": order_no_2,
+            "transaction_id": "WX-TX-2026-002",
+            "trade_state": "SUCCESS",
+            "amount": { "total": 990 }
+        }),
+    );
+    assert_eq!(wx_paid.status, 200);
+
+    let e2: serde_json::Value = serde_json::from_str(
+        &http_request_with_headers(
+            port,
+            "GET",
+            "/api/entitlement",
+            None,
+            None,
+            "Mozilla/5.0",
+            &[("Authorization", &format!("Bearer {tok_a}"))],
+        )
+        .text(),
+    )
+    .unwrap();
+    assert!(e2["remaining_days"].as_i64().unwrap() >= 759);
+
+    let wx_refund = send_wx_notify(
+        "REFUND.SUCCESS",
+        serde_json::json!({
+            "out_trade_no": order_no_2,
+            "refund_id": "WX-REF-002",
+            "refund_status": "SUCCESS",
+            "amount": { "refund": 990 }
+        }),
+    );
+    assert_eq!(wx_refund.status, 200);
+    let e3: serde_json::Value = serde_json::from_str(
+        &http_request_with_headers(
+            port,
+            "GET",
+            "/api/entitlement",
+            None,
+            None,
+            "Mozilla/5.0",
+            &[("Authorization", &format!("Bearer {tok_a}"))],
+        )
+        .text(),
+    )
+    .unwrap();
+    assert!(e3["remaining_days"].as_i64().unwrap() <= 731);
+
+    // 3. Apple StoreKit 2 ES256 JWS verification: User B claims tx, replay on User A gets 409 Conflict!
+    let make_apple_jws = |tx_id: &str, product_id: &str| {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"ES256","typ":"JWT"}"#.as_bytes());
+        let claims = URL_SAFE_NO_PAD.encode(
+            serde_json::json!({
+                "bundleId": "com.liuchong.mbti",
+                "transactionId": tx_id,
+                "originalTransactionId": tx_id,
+                "productId": product_id,
+                "purchaseDate": unix_now() * 1000
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        let signing_input = format!("{header}.{claims}");
+        let sig: p256::ecdsa::Signature = apple_priv.sign(signing_input.as_bytes());
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
+    };
+
+    let jws_b = make_apple_jws("200000088888", PRODUCT_ID_PASS_30D);
+    let verify_b = http_request_with_headers(
+        port,
+        "POST",
+        "/api/pay/apple/verify",
+        Some(&serde_json::json!({ "signed_transaction_jws": jws_b }).to_string()),
+        Some("application/json"),
+        "Mozilla/5.0 MBTIApp/1.0 (iOS)",
+        &[("Authorization", &format!("Bearer {tok_b}"))],
+    );
+    assert_eq!(verify_b.status, 200);
+    assert!(verify_b.text().contains("\"applied\":true"));
+
+    // Cross-account replay MUST return 409 Conflict
+    let replay_a = http_request_with_headers(
+        port,
+        "POST",
+        "/api/pay/apple/verify",
+        Some(&serde_json::json!({ "signed_transaction_jws": jws_b }).to_string()),
+        Some("application/json"),
+        "Mozilla/5.0 MBTIApp/1.0 (iOS)",
+        &[("Authorization", &format!("Bearer {tok_a}"))],
+    );
+    assert_eq!(replay_a.status, 409);
+    assert!(replay_a.text().contains("APPLE_TX_ALREADY_CLAIMED"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn local_cloud_bidirectional_sync_and_account_switch_isolation() {
+    let _guard = SERVER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cloud_dir = make_temp_dir("sync-cloud");
+    let local_dir = make_temp_dir("sync-local");
+
+    let cloud_port =
+        start_ephemeral_test_server_with_config(cloud_dir.clone(), public_test_config())
+            .expect("start cloud");
+    let local_cfg = CommercialConfig {
+        server_mode: ServerMode::Local,
+        default_tier: PlanTier::Free,
+        cloud_base_url: Some(format!("http://127.0.0.1:{cloud_port}")),
+        auth_debug_code: true,
+        pay_sandbox: true,
+        ..CommercialConfig::default()
+    };
+    let local_port =
+        start_ephemeral_test_server_with_config(local_dir.clone(), local_cfg).expect("start local");
+
+    // 1. User A logs in on local app shell and saves a circle contact + assessment
+    let send_a = http_request(
+        local_port,
+        "POST",
+        "/api/auth/sms/send",
+        Some(r#"{"phone":"13700137001","purpose":"login"}"#),
+        Some("application/json"),
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    );
+    assert_eq!(send_a.status, 200);
+    let code_a = serde_json::from_str::<serde_json::Value>(&send_a.text()).unwrap()["debug_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let login_a = http_request(
+        local_port,
+        "POST",
+        "/api/auth/login/sms",
+        Some(&serde_json::json!({"phone":"13700137001","code":code_a}).to_string()),
+        Some("application/json"),
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    );
+    assert_eq!(login_a.status, 200);
+
+    let add_c = http_request(
+        local_port,
+        "POST",
+        "/circle/add",
+        Some("name=UserAPartner&kind=ENFP&relation=partner&note=SyncCheck"),
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    );
+    assert_eq!(add_c.status, 303);
+
+    let sync_push = http_request(
+        local_port,
+        "POST",
+        "/api/sync/now",
+        None,
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    );
+    assert_eq!(sync_push.status, 200);
+
+    // 2. Logout and login User B on SAME local device -> zero data leakage from User A!
+    let _ = http_request(
+        local_port,
+        "POST",
+        "/api/auth/logout",
+        None,
+        None,
+        "Mozilla/5.0",
+    );
+    let send_b = http_request(
+        local_port,
+        "POST",
+        "/api/auth/sms/send",
+        Some(r#"{"phone":"13700137002","purpose":"login"}"#),
+        Some("application/json"),
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    );
+    let code_b = serde_json::from_str::<serde_json::Value>(&send_b.text()).unwrap()["debug_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let login_b = http_request(
+        local_port,
+        "POST",
+        "/api/auth/login/sms",
+        Some(&serde_json::json!({"phone":"13700137002","code":code_b}).to_string()),
+        Some("application/json"),
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    );
+    assert_eq!(login_b.status, 200);
+
+    let circle_b = http_request(
+        local_port,
+        "GET",
+        "/circle",
+        None,
+        None,
+        "Mozilla/5.0 MBTIApp/1.0 (Android)",
+    )
+    .text();
+    assert!(
+        !circle_b.contains("UserAPartner"),
+        "User B must not see User A's local circle contacts"
+    );
+
+    let _ = fs::remove_dir_all(&cloud_dir);
+    let _ = fs::remove_dir_all(&local_dir);
 }

@@ -2,27 +2,24 @@
 
 ## 1. 架构概述
 
-Android 客户端采用“轻量 Kotlin 原生壳 + Rust JNI 动态库 + 受限系统 WebView”架构，离线即可完整运行全部测评、内容百科、关系引擎、团队分析、成长记录与报告导出能力。
+Android 客户端采用“轻量 Kotlin 原生壳 + Rust JNI 动态库（`client-sync` 特性裁剪）+ 受限系统 WebView”架构，支持手机、平板及折叠屏动态分屏。
 
 - **Application ID**：`com.liuchong.mbti`
-- **最低系统版本**：Android 8.0（API 26）
-- **目标 SDK**：Android 15（API 35）
-- **核心 ABI**：`arm64-v8a`（真机主架构）与 `x86_64`
+- **最低系统版本**：Android 8.0（API 26） · **目标 SDK**：Android 15（API 35）
+- **核心 ABI**：`arm64-v8a`、`x86_64`
 
-Rust 动态库（`libmbti.so`）在进程内只启动一次，绑定 `127.0.0.1` 随机端口并持久化数据到 `filesDir/mbti-profiles.sqlite3`。WebView 携带专用 `MBTIApp/1.0` User-Agent，触发 Rust 服务端返回固定视口、4 标签底部栏与多子屏切换的 App 专用页面树。
+Rust 动态库（`libmbti.so`）启动时接收 `filesDir` 与 `BuildConfig.MBTI_CLOUD_BASE_URL`，WebView 携带 `MBTIApp/1.0 (Android)` 标识，`MainActivity` 根据窗口宽度注入 `compact` / `medium` / `expanded` 响应式层级以启用平板侧边导航与双栏视图。
 
-## 2. 安全与路由白名单
+## 2. 支付与商店合规（国内安卓渠道直连）
 
-- `NavigationPolicy` 仅放行当前进程的 `http://127.0.0.1:{port}` 来源，外部 `https` 链接移交系统浏览器，拦截非预期 scheme。
-- 禁用 `allowFileAccess`、`allowContentAccess`、`MIXED_CONTENT` 与多窗口，不暴露宽泛 JS Bridge。
-- 冷启动路径恢复白名单涵盖全部正式应用路由：
-  `/`、`/test`、`/report/*`、`/types`、`/type/*`、`/careers`、`/careers/*`、`/compatibility`、`/compatibility/*`、`/compare`、`/compare/*`、`/circle`、`/team`、`/journal`、`/history`、`/accounts`、`/services`、`/services/*`、`/theory`、`/pro`、`/privacy`、`/terms`。
-- 集成 `Google Play Billing Library 7`（`PlayBillingManager`）：支持 `com.liuchong.mbti.pro.annual` 订阅与 `com.liuchong.mbti.pro.lifetime` 一次性买断、自动确认交易、恢复购买及与本地 Rust JNI 同步；无 Google Play 服务设备自动引导使用离线签名授权码。
+- 完全移除 Google Play Billing 依赖（不依赖 GMS/Google Play Services），适配华为、小米、OPPO、vivo、荣耀、应用宝等国内安卓应用商店以及官网直接分发。
+- 在 `/pro` 页面通过后端订单 API 发起 **支付宝** / **微信支付** 结账或展示二维码，点击拉起时经 `NavigationPolicy` 校验白名单 scheme（`mbti-pay://` → `https://` / `alipays://` / `weixin://`）调用系统 App 或浏览器完成支付，回切 App 后自动同步刷新云端有效期；同时支持 Ed25519 时长兑换码。
 
-## 3. 下载、分享与内嵌字体
+## 3. 安全、分享与离线同步
 
-- `MainActivity` 拦截带 `Content-Disposition` 的本地下载请求，支持 `.docx`、`.pdf`、`.svg` 名片与 `.json` 备份文件写入应用缓存目录，并规范 MIME 类型后通过 `FileProvider` 拉起系统分享/保存面板。
-- PDF 与 Word 导出使用编译期打包的 `assets/fonts/NotoSansSC-MBTI.ttf` 子集字体，不依赖手机厂商预装中文字体。
+- `NavigationPolicy` 仅信任当前进程 `http://127.0.0.1:{port}` 来源，冷启动路由恢复白名单含 `/auth`、`/pro`、`/accounts` 等全部正式路由。
+- 拦截带 `Content-Disposition` 的 `.docx`、`.pdf`、`.svg`、`.json` 下载并通过 `FileProvider` 拉起系统分享；导出文档内嵌全仓静态编译裁剪的 Noto Sans SC 字体子集。
+- `onResume` 与 `mbti-sync://now` 自动触发 `RustBridge.syncNow()` 与云端保持双向一致。
 
 ## 4. 本地构建与单元测试
 
@@ -31,5 +28,4 @@ cd android
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-- JVM 单元测试验证 `NavigationPolicy` 的回环来源限制、查询与锚点恢复及全部新路由白名单。
-- 构建完成后调试 APK 位于 `android/app/build/outputs/apk/debug/app-debug.apk`，可直接安装至 Android 真机体验。
+构建前需配置好 Android NDK 与目标环境 OpenJDK 21，可附带 `-PMBTI_CLOUD_BASE_URL=https://your-api.example.com` 注入云端 API 基址。

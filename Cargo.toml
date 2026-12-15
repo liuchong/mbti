@@ -6,16 +6,39 @@ edition = "2021"
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[features]
+default = ["client-sync", "cloud-server"]
+client-sync = ["dep:ureq", "dep:rustls"]
+cloud-server = [
+    "client-sync",
+    "dep:aes-gcm",
+    "dep:p256",
+    "dep:pkcs8",
+    "dep:qrcode",
+    "dep:rand_core",
+    "dep:rsa",
+    "dep:x509-parser",
+]
+
 [dependencies]
+aes-gcm = { version = "0.10", optional = true }
 base64 = "0.22"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
 genpdf = "0.2.0"
 getrandom = "0.2"
 hmac = "0.12"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"], optional = true }
+pkcs8 = { version = "0.10", features = ["pem"], optional = true }
+qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }
+rsa = { version = "0.9", features = ["sha2"], optional = true }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"], optional = true }
+x509-parser = { version = "0.18", optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"

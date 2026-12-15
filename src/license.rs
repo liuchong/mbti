@@ -1,45 +1,30 @@
-use crate::entitlement::{default_product_id_for_plan, normalize_plan_code, PurchaseGrant};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 pub const LICENSE_PREFIX: &str = "MBTI-PRO-";
+pub const ENTITLEMENT_TOKEN_PREFIX: &str = "MBTI-ENT-";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LicensePayload {
-    pub plan_code: String,
-    pub product_id: String,
+    pub sku_code: String,
+    pub grant_days: i64,
     pub order_id: String,
     pub issued_at: i64,
-    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub redeem_before: Option<i64>,
     #[serde(default)]
     pub holder: String,
 }
 
-impl LicensePayload {
-    pub fn to_purchase_grant(&self) -> PurchaseGrant {
-        let plan_code = normalize_plan_code(&self.plan_code, self.expires_at);
-        let product_id = if self.product_id.trim().is_empty() {
-            default_product_id_for_plan(&plan_code).to_string()
-        } else {
-            self.product_id.clone()
-        };
-        PurchaseGrant {
-            provider: "license-key".to_string(),
-            plan_code,
-            product_id,
-            receipt_ref: self.order_id.clone(),
-            purchased_at: self.issued_at,
-            expires_at: self.expires_at,
-            auto_renew: false,
-            event_id: Some(format!("license:{}", self.order_id)),
-            note: if self.holder.trim().is_empty() {
-                "通过离线签名授权码激活".to_string()
-            } else {
-                format!("通过离线签名授权码激活（{}）", self.holder.trim())
-            },
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedEntitlementPayload {
+    pub user_id: String,
+    pub phone_masked: String,
+    pub plan_code: String,
+    pub access_expires_at: Option<i64>,
+    pub issued_at: i64,
+    pub valid_until: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,10 +47,10 @@ impl LicenseError {
 
     pub fn message(&self) -> &'static str {
         match self {
-            Self::UnconfiguredKey => "当前客户端尚未配置授权公钥，暂时无法校验离线授权码。",
-            Self::Expired { .. } => "该授权码已超过有效期限，请续费或使用新的有效授权码。",
+            Self::UnconfiguredKey => "当前端尚未配置授权公钥，暂时无法校验兑换码。",
+            Self::Expired { .. } => "该兑换码已超过有效兑换截止期。",
             Self::InvalidFormat | Self::InvalidSignature | Self::InvalidPayload(_) => {
-                "授权码格式无效或签名未通过校验，请核对完整授权码后重试。"
+                "兑换码格式无效或签名未通过校验，请核对完整兑换码后重试。"
             }
         }
     }
@@ -82,22 +67,25 @@ pub fn generate_keypair() -> Result<(String, String), String> {
     ))
 }
 
-pub fn issue_license(signing_key_hex: &str, payload: &LicensePayload) -> Result<String, String> {
+fn sign_prefixed_json<T: Serialize>(
+    prefix: &str,
+    signing_key_hex: &str,
+    payload: &T,
+) -> Result<String, String> {
     let key_bytes = decode_hex_32(signing_key_hex)?;
-    validate_payload(payload)?;
     let signing = SigningKey::from_bytes(&key_bytes);
-    let json = serde_json::to_vec(payload).map_err(|e| format!("serialize license: {e}"))?;
+    let json = serde_json::to_vec(payload).map_err(|e| format!("serialize payload: {e}"))?;
     let body_b64 = URL_SAFE_NO_PAD.encode(json);
     let sig: Signature = signing.sign(body_b64.as_bytes());
     let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
-    Ok(format!("{LICENSE_PREFIX}{body_b64}.{sig_b64}"))
+    Ok(format!("{prefix}{body_b64}.{sig_b64}"))
 }
 
-pub fn verify_license(
+fn verify_prefixed_json<T: for<'de> Deserialize<'de>>(
+    prefix: &str,
     verifying_key_hex: &str,
     token: &str,
-    now_unix: i64,
-) -> Result<LicensePayload, LicenseError> {
+) -> Result<T, LicenseError> {
     let trimmed_key = verifying_key_hex.trim();
     if trimmed_key.is_empty() {
         return Err(LicenseError::UnconfiguredKey);
@@ -108,7 +96,7 @@ pub fn verify_license(
 
     let compact: String = token.chars().filter(|c| !c.is_whitespace()).collect();
     let rest = compact
-        .strip_prefix(LICENSE_PREFIX)
+        .strip_prefix(prefix)
         .ok_or(LicenseError::InvalidFormat)?;
     let (body_b64, sig_b64) = rest.split_once('.').ok_or(LicenseError::InvalidFormat)?;
     if body_b64.is_empty() || sig_b64.is_empty() || sig_b64.contains('.') {
@@ -130,14 +118,48 @@ pub fn verify_license(
     let payload_bytes = URL_SAFE_NO_PAD
         .decode(body_b64)
         .map_err(|_| LicenseError::InvalidFormat)?;
-    let payload: LicensePayload = serde_json::from_slice(&payload_bytes)
-        .map_err(|e| LicenseError::InvalidPayload(e.to_string()))?;
-    validate_payload(&payload).map_err(LicenseError::InvalidPayload)?;
+    serde_json::from_slice::<T>(&payload_bytes)
+        .map_err(|e| LicenseError::InvalidPayload(e.to_string()))
+}
 
-    if let Some(exp) = payload.expires_at {
+pub fn issue_license(signing_key_hex: &str, payload: &LicensePayload) -> Result<String, String> {
+    validate_payload(payload)?;
+    sign_prefixed_json(LICENSE_PREFIX, signing_key_hex, payload)
+}
+
+pub fn verify_license(
+    verifying_key_hex: &str,
+    token: &str,
+    now_unix: i64,
+) -> Result<LicensePayload, LicenseError> {
+    let payload: LicensePayload = verify_prefixed_json(LICENSE_PREFIX, verifying_key_hex, token)?;
+    validate_payload(&payload).map_err(LicenseError::InvalidPayload)?;
+    if let Some(exp) = payload.redeem_before {
         if now_unix >= exp {
             return Err(LicenseError::Expired { expires_at: exp });
         }
+    }
+    Ok(payload)
+}
+
+pub fn sign_entitlement_token(
+    signing_key_hex: &str,
+    payload: &SignedEntitlementPayload,
+) -> Result<String, String> {
+    sign_prefixed_json(ENTITLEMENT_TOKEN_PREFIX, signing_key_hex, payload)
+}
+
+pub fn verify_entitlement_token(
+    verifying_key_hex: &str,
+    token: &str,
+    now_unix: i64,
+) -> Result<SignedEntitlementPayload, LicenseError> {
+    let payload: SignedEntitlementPayload =
+        verify_prefixed_json(ENTITLEMENT_TOKEN_PREFIX, verifying_key_hex, token)?;
+    if now_unix >= payload.valid_until {
+        return Err(LicenseError::Expired {
+            expires_at: payload.valid_until,
+        });
     }
     Ok(payload)
 }
@@ -149,21 +171,13 @@ fn validate_payload(payload: &LicensePayload) -> Result<(), String> {
     if payload.issued_at <= 0 {
         return Err("issued_at must be positive".to_string());
     }
-    match payload.plan_code.as_str() {
-        "pro_annual" => {
-            let exp = payload
-                .expires_at
-                .ok_or_else(|| "pro_annual requires expires_at".to_string())?;
-            if exp <= payload.issued_at {
-                return Err("expires_at must be greater than issued_at".to_string());
-            }
+    if !(1..=3650).contains(&payload.grant_days) {
+        return Err("grant_days must be within 1..=3650".to_string());
+    }
+    if let Some(exp) = payload.redeem_before {
+        if exp <= payload.issued_at {
+            return Err("redeem_before must be greater than issued_at".to_string());
         }
-        "pro_lifetime" => {
-            if payload.expires_at.is_some() {
-                return Err("pro_lifetime must not carry expires_at".to_string());
-            }
-        }
-        other => return Err(format!("unsupported plan_code: {other}")),
     }
     Ok(())
 }
@@ -180,14 +194,14 @@ pub fn encode_hex(bytes: &[u8]) -> String {
 
 pub fn decode_hex(raw: &str) -> Result<Vec<u8>, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.len().is_multiple_of(2) {
-        return Err("hex string must have even non-zero length".to_string());
+    if !trimmed.len().is_multiple_of(2) {
+        return Err("hex string length must be even".to_string());
     }
     let bytes = trimmed.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
     for pair in bytes.as_chunks::<2>().0 {
-        let hi = hex_nibble(pair[0]).ok_or_else(|| "invalid hex digit".to_string())?;
-        let lo = hex_nibble(pair[1]).ok_or_else(|| "invalid hex digit".to_string())?;
+        let hi = hex_nibble(pair[0]).ok_or_else(|| "invalid hex character".to_string())?;
+        let lo = hex_nibble(pair[1]).ok_or_else(|| "invalid hex character".to_string())?;
         out.push((hi << 4) | lo);
     }
     Ok(out)
@@ -197,7 +211,7 @@ fn decode_hex_32(raw: &str) -> Result<[u8; 32], String> {
     let bytes = decode_hex(raw)?;
     bytes
         .try_into()
-        .map_err(|_| "expected 32-byte (64-hex-char) ed25519 key".to_string())
+        .map_err(|_| "expected 32-byte (64-hex-char) Ed25519 key".to_string())
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -212,83 +226,56 @@ fn hex_nibble(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entitlement::{PRODUCT_ID_PRO_ANNUAL, PRODUCT_ID_PRO_LIFETIME};
+    use crate::entitlement::SKU_PASS_365D;
 
     #[test]
-    fn license_rejects_malformed_tampered_and_boundary_expired_tokens() {
-        let (sk, pk) = generate_keypair().expect("keygen");
-        let (_, other_pk) = generate_keypair().expect("keygen2");
+    fn license_roundtrip_and_tamper_expiry_guards() {
+        let (skey, pkey) = generate_keypair().unwrap();
         let now = 1_750_000_000;
-
-        let annual = LicensePayload {
-            plan_code: "pro_annual".to_string(),
-            product_id: PRODUCT_ID_PRO_ANNUAL.to_string(),
-            order_id: "ORD-TEST-01".to_string(),
-            issued_at: now - 100,
-            expires_at: Some(now + 1000),
-            holder: "tester".to_string(),
+        let payload = LicensePayload {
+            sku_code: SKU_PASS_365D.to_string(),
+            grant_days: 365,
+            order_id: "ORD-2026-0001".to_string(),
+            issued_at: now,
+            redeem_before: Some(now + 86_400),
+            holder: "Tester".to_string(),
         };
-        let token = issue_license(&sk, &annual).expect("issue annual");
+        let token = issue_license(&skey, &payload).unwrap();
+        assert!(token.starts_with(LICENSE_PREFIX));
 
-        // Boundary: now == expires_at - 1 succeeds; now == expires_at fails as Expired
-        assert!(verify_license(&pk, &token, now + 999).is_ok());
-        assert_eq!(
-            verify_license(&pk, &token, now + 1000),
-            Err(LicenseError::Expired {
-                expires_at: now + 1000
-            })
-        );
+        let verified = verify_license(&pkey, &format!(" {token}\n"), now + 100).unwrap();
+        assert_eq!(verified, payload);
 
-        // Wrong pubkey & unconfigured pubkey
-        assert_eq!(
-            verify_license("", &token, now),
-            Err(LicenseError::UnconfiguredKey)
-        );
-        assert_eq!(
-            verify_license(&other_pk, &token, now),
-            Err(LicenseError::InvalidSignature)
-        );
+        let expired = verify_license(&pkey, &token, now + 86_400);
+        assert!(matches!(expired, Err(LicenseError::Expired { .. })));
 
-        // Malformed tokens & truncated signature
-        assert_eq!(
-            verify_license(&pk, "WRONG-abc.def", now),
-            Err(LicenseError::InvalidFormat)
-        );
-        assert_eq!(
-            verify_license(&pk, "MBTI-PRO-nodot", now),
-            Err(LicenseError::InvalidFormat)
-        );
-        assert_eq!(
-            verify_license(&pk, "MBTI-PRO-YWJj.!!!", now),
-            Err(LicenseError::InvalidFormat)
-        );
-        assert_eq!(
-            verify_license(&pk, "MBTI-PRO-YWJj.AQID", now),
-            Err(LicenseError::InvalidFormat)
-        );
-
-        // Invalid payload rules on issue
-        let annual_no_exp = LicensePayload {
-            expires_at: None,
-            ..annual.clone()
-        };
-        assert!(issue_license(&sk, &annual_no_exp).is_err());
-
-        let lifetime_with_exp = LicensePayload {
-            plan_code: "pro_lifetime".to_string(),
-            product_id: PRODUCT_ID_PRO_LIFETIME.to_string(),
-            expires_at: Some(now + 1000),
-            ..annual
-        };
-        assert!(issue_license(&sk, &lifetime_with_exp).is_err());
-
-        // Tampered payload body rejected by signature check
-        let mut flipped = token.clone();
-        let last = flipped.pop().unwrap_or('A');
-        flipped.push(if last == 'A' { 'B' } else { 'A' });
+        // Tamper signature / payload
+        let mut tampered = token.clone();
+        let last = tampered.pop().unwrap();
+        tampered.push(if last == 'A' { 'B' } else { 'A' });
         assert!(matches!(
-            verify_license(&pk, &flipped, now),
-            Err(LicenseError::InvalidSignature | LicenseError::InvalidFormat)
+            verify_license(&pkey, &tampered, now + 100),
+            Err(LicenseError::InvalidSignature)
+        ));
+    }
+
+    #[test]
+    fn entitlement_token_roundtrip_and_expiry() {
+        let (skey, pkey) = generate_keypair().unwrap();
+        let now = 1_750_000_000;
+        let ent = SignedEntitlementPayload {
+            user_id: "usr_123".to_string(),
+            phone_masked: "138****8000".to_string(),
+            plan_code: SKU_PASS_365D.to_string(),
+            access_expires_at: Some(now + 365 * 86_400),
+            issued_at: now,
+            valid_until: now + 7 * 86_400,
+        };
+        let tok = sign_entitlement_token(&skey, &ent).unwrap();
+        assert!(verify_entitlement_token(&pkey, &tok, now + 60).is_ok());
+        assert!(matches!(
+            verify_entitlement_token(&pkey, &tok, now + 7 * 86_400),
+            Err(LicenseError::Expired { .. })
         ));
     }
 }

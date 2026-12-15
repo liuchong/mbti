@@ -4,7 +4,7 @@
 
 # MBTI
 
-以 Rust 为核心实现的跨平台 16 型人格深度测评、职业规划、关系协同与个人成长应用，原生覆盖桌面 Web、Android 与 iOS。离线优先、本地 SQLite 统一持久化，支持免费体验层与 Pro 专业版权益分层。
+以 Rust 为核心实现的跨平台 16 型人格深度测评、职业规划、关系协同与个人成长应用，统一覆盖桌面 Web、Android、iOS、平板与离线桌面模式。支持手机号跨端统一账号、本地 SQLite 增量双向云同步、免费体验层与非自动续费可叠加 Pro 时长使用权（30 天 ¥9.9 / 365 天 ¥39.9）。
 
 > 本应用以荣格认知功能与四维偏好作为自我理解与沟通协同语言，不构成临床心理诊断、招聘淘汰依据、医疗、法律或财务建议。
 
@@ -20,40 +20,47 @@
 - **关系簿与 2–8 人团队动力学**：记录身边伙伴的人格与关系标签，自动汇总 2–8 人团队的四维分布、四大职能占比、八维功能覆盖与缺失盲区警告、最佳拍档与张力对、会议/决策与分工建议。
 - **成长打卡、观察日记与历史趋势**：30/90 天逐型任务打卡、情绪与情境观察记录，以及多轮历史测评的 SVG 维度演变趋势图。
 - **22 章杂志级报告导出与高清名片**：支持 Word（`.docx`）与 PDF 完整 22 章报告导出，按内容摘要自动缓存复用；内嵌按全仓字形裁剪的开源中文字体子集，保证零缺字且体积可控（PDF ≤ 5MB，DOCX ≤ 2MB）；同步支持 1080×1920 自包含高清 SVG 名片海报导出。
-- **全端统一本地 SQLite 与 JSON 备份**：桌面 Web、Android、iOS 全部使用同一套 SQLite 多档案持久化模型，支持多虚拟档案切换、草稿断点恢复与全量 JSON 备份导出/校验还原，并预留远端同步提供者接口。
-- **清晰商业化分层与内购/授权闭环**：内置 `EntitlementProvider` 权益引擎、交易审计账本（`entitlement_transactions`）、`/pro` 权益中心、`/privacy` 隐私政策与 `/terms` 服务条款；支持 **Apple StoreKit 2**、**Google Play Billing 7**、**Ed25519 离线签名授权码**及 **HMAC-SHA256 Webhook** 验单激活，并支持订阅到期自动降级与退款撤销。
+- **全端统一账号与跨端同步**：所有端共用一套以绑定验证手机号为核心（支持短信登录、密码登录、附加邮箱、微信登录强制绑手机及一键注销释放号码）的账号与云端 SQLite 增量同步体系；本地仍按 `owner_user_id` 命名空间隔离保存完整 SQLite 副本与永久免费 JSON 备份/还原。
+- **清晰透明、平台合规的商业闭环**：
+  - 仅设 **Pro 30 天使用权（¥9.9）** 与 **Pro 365 天使用权（¥39.9）** 两个一次性购买档位，支持多次购买直接叠加有效天数，无自动续费，到期优雅降级且永不删除用户历史数据；
+  - **Web / Android / 桌面端** 直连公司官方 **支付宝 RSA2**、**微信支付 V3** 及 **Ed25519 签名兑换码**（Android 端彻底不接入 Google Play 计费）；
+  - **iOS / iPadOS 端** 仅使用 **Apple StoreKit 2 非续期订阅**（`com.liuchong.mbti.pass.30d` / `com.liuchong.mbti.pass.365d`）经后端 ES256 JWS 验签绑定至当前登录平台账号，严控跨账号重放。
 
-## 本地运行（桌面 Web）
+## 本地运行与公网部署
 
 ```bash
+# 公网多租户 Web 与 API 服务
+cargo run --release -- serve --mode public --addr 0.0.0.0:8080 --data-dir ./data
+
+# 本机桌面/离线调试模式
 cargo run --release
 ```
 
-默认监听 `http://127.0.0.1:8080`。可通过环境变量定制运行参数：
+可通过环境变量定制运行参数（公网 Docker / Caddy 模板见 `deploy/`）：
 
-- `MBTI_ADDR`：监听地址（默认 `127.0.0.1:8080`）
-- `MBTI_DATA_DIR`：本地 SQLite 与导出缓存目录（默认 `./data`）
-- `MBTI_DEFAULT_TIER`：未购置权益时的默认层级（`free` 或 `pro`，商用默认 `free`）
-- `MBTI_ALLOW_PREVIEW_SWITCH`：是否显示开发期 Free/Pro 视角切换开关（默认关闭）
-- `MBTI_LICENSE_PUBKEY_HEX` / `MBTI_LICENSE_SIGNING_KEY_HEX`：Ed25519 离线签名授权码验证公钥与签发私钥（可通过 `cargo run -- license keygen/issue/verify` 管理）
-- `MBTI_BILLING_WEBHOOK_SECRET`：Web 支付订单 Webhook（`POST /api/billing/webhook`）HMAC-SHA256 验签密钥
-- `MBTI_CHECKOUT_ANNUAL_URL` / `MBTI_CHECKOUT_LIFETIME_URL` / `MBTI_CUSTOMER_PORTAL_URL` / `MBTI_SUPPORT_EMAIL`：可选 Web 结账外链、订阅管理门户与售后联系邮箱
+- `MBTI_SERVER_MODE`：`public`（公网多用户/云端 API）或 `local`（默认单机离线/App 内嵌壳）
+- `MBTI_ADDR` / `MBTI_DATA_DIR` / `MBTI_PUBLIC_BASE_URL` / `MBTI_CLOUD_BASE_URL`：监听地址、SQLite 目录与公网 API 基址
+- `MBTI_SESSION_SECRET` / `MBTI_AUTH_DEBUG_CODE` / `MBTI_PAY_SANDBOX`：会话签名密钥及受控测试调试开关
+- `MBTI_SMS_PROVIDER` / `MBTI_SMS_ACCESS_KEY` / `MBTI_SMS_SECRET_KEY` / `MBTI_SMS_SIGN_NAME` / `MBTI_SMS_TEMPLATE_CODE`：短信验证码网关配置
+- `MBTI_ALIPAY_*` / `MBTI_WECHAT_*` / `MBTI_APPLE_*` / `MBTI_LICENSE_*`：支付宝 RSA2、微信支付 V3、Apple JWS 与 Ed25519 兑换码密钥
+- `MBTI_ALLOW_PREVIEW_SWITCH` / `MBTI_DEFAULT_TIER`：开发期预览切换与默认层
 
 常用路由：
 
-- 首页与我的人格：`http://127.0.0.1:8080/`
-- 测评工作台：`http://127.0.0.1:8080/test?questions=80`
-- 16 型人格图鉴：`http://127.0.0.1:8080/types`
-- 职业探索库：`http://127.0.0.1:8080/careers`
-- 16 × 16 关系分析：`http://127.0.0.1:8080/compatibility/INTP/ENTJ`
-- 双型对比与易混辨析：`http://127.0.0.1:8080/compare/INTP/INTJ`
-- 我的关系簿：`http://127.0.0.1:8080/circle`
-- 团队动力学：`http://127.0.0.1:8080/team`
-- 成长打卡与日记：`http://127.0.0.1:8080/journal`
-- 多档案与 JSON 备份：`http://127.0.0.1:8080/accounts`
-- 专业版权益：`http://127.0.0.1:8080/pro`
-- 隐私与边界：`http://127.0.0.1:8080/privacy`
-- 服务条款与续费说明：`http://127.0.0.1:8080/terms`
+- 登录 / 注册 / 绑手机：`/auth`
+- 首页与我的人格：`/`
+- 测评工作台：`/test?questions=80`
+- 16 型人格图鉴：`/types`
+- 职业探索库：`/careers`
+- 16 × 16 关系分析：`/compatibility/INTP/ENTJ`
+- 双型对比与易混辨析：`/compare/INTP/INTJ`
+- 我的关系簿：`/circle`
+- 团队动力学：`/team`
+- 成长打卡与日记：`/journal`
+- 云同步、多档案与 JSON 备份：`/accounts`
+- Pro 使用权与叠加购（¥9.9 / ¥39.9）：`/pro`
+- 隐私与边界：`/privacy` · 服务与退款条款：`/terms`
+- PWA & SEO：`/manifest.webmanifest` · `/sw.js` · `/robots.txt` · `/sitemap.xml` · `/healthz`
 
 ## Android 与 iOS 客户端
 

@@ -623,4 +623,149 @@ body.native-assessment { grid-template-rows:58px 4px minmax(0,1fr); background:#
   font-size: 11.5px; font-weight: 800; color: var(--muted);
 }
 .proof-counter.ok { color: var(--teal-dark); }
+
+/* ===== Unified Cloud Account, Auth & Tablet Viewport Rules ===== */
+body {
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.native-cloud-card {
+  margin: 0 0 14px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8fbfa;
+}
+.native-cloud-card header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.native-auth-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 4px;
+  margin: 12px 0;
+  border-radius: 9px;
+  background: #eef2f0;
+}
+.native-auth-tab {
+  min-height: 36px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 750;
+}
+.native-auth-tab.active {
+  background: #fff;
+  color: var(--teal-dark);
+  box-shadow: 0 1px 2px rgba(0,0,0,.06);
+}
+.native-auth-panel[hidden] { display: none; }
+.native-sms-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.native-code-hint {
+  margin: 8px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #ecfdf5;
+  color: #065f46;
+  font-size: 12px;
+  font-weight: 750;
+}
+.native-danger-zone {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  background: #fffafa;
+}
+.native-danger-zone summary {
+  cursor: pointer;
+  color: #dc2626;
+  font-size: 12px;
+  font-weight: 850;
+}
+.native-qty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #f8fbfa;
+}
+.native-qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #bfd6d1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
+}
+.native-qty-stepper button {
+  min-width: 34px;
+  min-height: 34px;
+  border: 0;
+  background: #fff;
+  font-size: 16px;
+  font-weight: 800;
+}
+.native-qty-stepper input {
+  width: 44px;
+  height: 34px;
+  border: 0;
+  border-inline: 1px solid var(--line);
+  text-align: center;
+  font-weight: 800;
+}
+.native-pay-alipay {
+  border: 0 !important;
+  background: #1677ff !important;
+  color: #fff !important;
+}
+.native-pay-wechat {
+  border: 0 !important;
+  background: #07c160 !important;
+  color: #fff !important;
+}
+.native-qr-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(15,23,42,.55);
+}
+.native-qr-modal[hidden] { display: none; }
+.native-qr-card {
+  width: min(360px, 100%);
+  padding: 20px;
+  border-radius: 14px;
+  background: #fff;
+  display: grid;
+  gap: 10px;
+  text-align: center;
+}
+.native-qr-box {
+  width: 200px;
+  height: 200px;
+  margin: 0 auto;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+.native-qr-box svg { width: 100%; height: 100%; display: block; }
+html[data-viewport="expanded"] .native-window { padding: 28px 36px; }
+html[data-viewport="medium"] .native-window { padding: 22px 24px; }
 "#;
